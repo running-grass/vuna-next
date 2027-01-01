@@ -34,7 +34,7 @@ Prelude 补齐 `Eq`/`Ord`/`Num`/`FromInt`/`Show`/`Functor`/`Applicative`/`Monad`
 `export module ... as` 命名空间重导出，并修复单态化对单态定义中类方法/`>>=` 的重写触发。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
-`seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
+`seed/c/` 已切换为 B6 编译器生成的 8 组 split C 固定点（`vn_split.h` + `vn_0.c` … `vn_7.c`，不使用 `bootstrap.lock`）。
 B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 git 历史）。详细规范、
 语法子集、运行时模型、B4–B6 性能基线见 [docs/bootstrap.md](docs/bootstrap.md) 与
 [docs/performance.md](docs/performance.md)。
@@ -42,10 +42,10 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 ## 上手
 
 ```console
-./scripts/build-seed.sh              # 从 seed/c/vuna-seed.c 编译 seed/bin/vuna-seed
+./scripts/build-seed.sh              # 并行编译 seed/c 8 组切片为 seed/bin/vuna-seed
 ./scripts/check-selfhost.sh          # 自举：C 固定点 + seed 跑全部测试
 python3 tests/run.py                 # 自动构建 seed 并跑测试（预编译 runtime、默认并行）
-./scripts/update-seed.sh             # 源码改动后重生成并提交 seed/c/vuna-seed.c
+./scripts/update-seed.sh             # 源码改动后重生成并提交 seed/c 8 组切片
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 /tmp/hello
@@ -62,7 +62,7 @@ prelude/            隐式导入的 Prelude
 lib/                短期 Base 兼容层（vuna lib 模块名）
 examples/           示例
 tests/              测试用例与测试运行器
-seed/c/             自举 C 产物（vuna-seed.c，提交进 git）
+seed/c/             自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
 scripts/            构建 / 更新 seed 与自举检查脚本
 docs/               设计与规范文档
 ```
@@ -71,7 +71,7 @@ docs/               设计与规范文档
 
 - **B0（已完成，stage0 已删除）**：Python 引导编译器打通管线与运行时
 - **B1（已完成）**：Bootstrap 子集自写编译器并自举；生成的 C 提交到
-  `seed/c/vuna-seed.c`，生成 C 固定点
+  `seed/c/`（8 组 split C），生成 C 固定点
 - **B2（已完成）**：类型语法 AST、带签名定义检查、ADT / 记录 / 泛型检查、
   穷尽匹配检查；负例测试在 `tests/errors/`
 - **B3（已完成）**：Koka 式效应系统——效应行多态、`effect` 声明、`handle` handler、

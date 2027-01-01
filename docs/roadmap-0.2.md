@@ -12,7 +12,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 当前 `a25b2e0` 基线已经具备：
 
 - 类型类约束、运算符/字面量重载、HKT、单态化；
-- 自举固定点与 `seed/c/vuna-seed.c`；
+- 自举固定点与 `seed/c/`（8 组 split C）；
 - 测试 62/62、bench 93/93；
 - 效应系统、QTT、依赖类型、引用计数运行时的基础实现。
 
@@ -113,7 +113,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 - 建立 0.2 分支，恢复干净基线；
 - 清理旧兼容 WIP，保留快照分支；
 - 跑通基线测试、自举、bench；
-- 确认 `seed/c/vuna-seed.c` 锚点策略（继续用 git 中 C seed，不用 bootstrap.lock）。
+- 确认 `seed/c/` 锚点策略（使用 git 中 8 组 split C seed，不用 bootstrap.lock）。
 
 ### Phase 1：正式前端与语法规范
 

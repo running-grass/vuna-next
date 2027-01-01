@@ -134,8 +134,8 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 - 项目默认已切换为 **8 组**（`--split 8`）：默认 `emit-c -o <dir>` 输出 8 个 C 单元 +
   公共 header，默认 `build` 并行编译 8 组；最终 seed 实测默认 `build` 为
   **2.85–2.89 s**（`wait4` RSS 约 108,860 KiB），默认 `emit-c` 为 **0.542–0.544 s**
-  / RSS 约 32.6 MiB。`seed/c/vuna-seed.c` 与 `update-seed.sh` 的单文件固定点检查
-  显式使用 `--split 0`。
+  / RSS 约 32.6 MiB。当时 `seed/c/vuna-seed.c` 与 `update-seed.sh` 的单文件固定点
+  检查使用 `--split 0`；后续第十六阶段已将提交锚点改为 8 组 split C。
 
 观察：
 
@@ -190,6 +190,12 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 - `tests/run.py` 增加 `--jobs N`，默认 `min(8, CPU 数)` 线程池并行执行，并按原顺序
   汇总输出。
 
+同时将提交的自举锚点从单文件 `seed/c/vuna-seed.c` 改为默认 `--split 8` 生成的
+8 组切片 `seed/c/vn_split.h` + `vn_0.c`…`vn_7.c`；`scripts/build-seed.sh` 通过新增的
+`scripts/compile-split-c.sh` 并行编译 8 个单元与 runtime 对象。`update-seed.sh` 与
+`check-selfhost.sh` 校验 8 组 split C 固定点，同时仍比较 `--split 0` 单文件发射的
+C 固定点（不编译单文件 C）。
+
 实测（62/62 passed）：
 
 | 场景 | 耗时 |
@@ -197,8 +203,11 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 | 优化前 `tests/run.py` 顺序执行（每例重编 runtime） | **约 20.8 s** |
 | 优化后 `--jobs 1`（复用 runtime，串行） | **约 5.0–5.5 s** |
 | 优化后默认并行（`--jobs 8`） | **约 1.6–1.7 s** |
-| `python3 tests/run.py` 默认（含首次构建 seed 二进制） | **约 14.2 s**（主要来自 seed C 编译） |
-| `scripts/check-selfhost.sh`（固定点 + 两轮 62 项测试） | **约 33.4 s** |
+| `scripts/build-seed.sh`（单文件锚点，优化前） | **约 12.5 s** |
+| `scripts/build-seed.sh`（8 组 split 锚点并行编译） | **约 2.26 s** |
+| `python3 tests/run.py` 默认（构建 8 组 split seed + 并行测试） | **约 3.9 s** |
+| `scripts/update-seed.sh`（两阶段引导 + 固定点） | **约 9.9 s** |
+| `scripts/check-selfhost.sh`（固定点 + 两轮 62 项测试） | **约 10.3 s** |
 
 单个可运行用例在预编译 runtime 后由约 0.56 s 降至约 0.08 s（前端约 0.04 s +
 链接小 C 约 0.04 s）；负例仍只经过前端检查，约 0.034 s/项。

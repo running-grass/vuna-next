@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run the Bootstrap vuna test suite with the seed compiler.
 
-By default this builds ``seed/bin/vuna-seed`` from committed
-``seed/c/vuna-seed.c`` (via scripts/build-seed.sh) and runs every case with
+By default this builds ``seed/bin/vuna-seed`` from the committed split C in
+``seed/c/`` (via scripts/build-seed.sh) and runs every case with
 it.  Pass ``--compiler PATH`` to test a specific bootstrap binary (for
 example a freshly self-compiled seed2).
 
@@ -141,7 +141,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--compiler", default=None,
                     help="bootstrap seed compiler binary to test "
-                         "(default: build seed/bin/vuna-seed from seed/c/vuna-seed.c)")
+                         "(default: build seed/bin/vuna-seed from seed/c split C)")
     ap.add_argument("--jobs", type=int, default=default_jobs,
                     help=f"parallel test workers (default: {default_jobs})")
     args = ap.parse_args()
