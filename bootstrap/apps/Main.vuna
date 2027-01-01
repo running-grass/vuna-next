@@ -41,6 +41,7 @@ data ExprKind where
   ENamedCtor : ExprKind
   EAnnot : ExprKind
   EImpossible : ExprKind
+  EHandler : ExprKind
 
 -- Surface type kinds
 data SurfaceTypeKind where
@@ -111,6 +112,8 @@ data ExportKind where
   EkValue : ExportKind
   EkCtor : ExportKind
   EkType : ExportKind
+  EkEffect : ExportKind
+  EkOp : ExportKind
 
 -- Builtin result kinds
 data BuiltinResultKind where
@@ -944,7 +947,7 @@ isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with"
 
 isLowerIdent s =
   let c = strAt s 0 in
@@ -1233,6 +1236,8 @@ pPrimary () =
     else if t.tv == "let" then parseLet ()
     else if t.tv == "case" then parseCase ()
     else if t.tv == "handle" then parseHandle ()
+    else if t.tv == "handler" then parseHandlerLiteral ()
+    else if t.tv == "with" then parseWithExpr ()
     else if t.tv == "impossible" then
       let _ = padvance () in
       { k = EImpossible }
@@ -2493,10 +2498,28 @@ skipToNewline () =
     let _ = padvance () in
     skipToNewline ()
 
+parseEffectParams params =
+  if (pcur ()).tk == TkNewline || (pcur ()).tk == TkEof then 0
+  else if acceptSym "(" == 1 then
+    let _ = parseEffectParamsParen params in
+    expectSym ")"
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseEffectParams params
+  else 0
+
+parseEffectParamsParen params =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush params (expectIdent ()) in
+    if acceptSym "," == 1 then parseEffectParamsParen params else 0
+
 parseEffect exportFlag line isLinear =
   let _ = expectKw "effect" in
   let name = expectIdent () in
   let _ = if nameHasUpper name == 1 then perr "effect name must be lowercase" else 0 in
+  let params = arrayNew () in
+  let _ = parseEffectParams params in
   let _ = skipToNewline () in
   let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after effect header" in
   let _ = if (pcur ()).tk != TkIndent then perr "expected indented operation block after effect" else 0 in
@@ -2506,7 +2529,7 @@ parseEffect exportFlag line isLinear =
   let _ = parseEffectOps ops in
   let _ = if (pcur ()).tk != TkDedent then perr "unterminated effect declaration" else 0 in
   let _ = padvance () in
-  { k = DEffect, name = name, ops = ops, exportFlag = exportFlag, isLinear = isLinear, line = line }
+  { k = DEffect, name = name, params = params, ops = ops, exportFlag = exportFlag, isLinear = isLinear, line = line }
 
 parseEffectOps ops =
   if (pcur ()).tk == TkDedent then 0
@@ -2533,6 +2556,32 @@ parseHandlerKind () =
       else if finalFlag == 1 then HkFinalCtl
       else HkCtl
     else perr "expected fun or ctl operation clause"
+
+parseHandlerLiteral () =
+  let _ = expectKw "handler" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'handler'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented handler clauses after 'handler'" else 0 in
+  let _ = padvance () in
+  let clauses = arrayNew () in
+  let retBox = arrayNew () in
+  let _ = arrayPush retBox 0 in
+  let _ = pskipNewlines () in
+  let _ = parseHandleClauses clauses retBox in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated handler literal" else 0 in
+  let _ = padvance () in
+  { k = EHandler, retClause = arrayGet retBox 0, clauses = clauses }
+
+parseWithExpr () =
+  let _ = expectKw "with" in
+  let h = pPostfix () in
+  let comp = pUnary () in
+  let paramName = "__with_comp" in
+  let params = arrayNew () in
+  let _ = arrayPush params { k = PVar, name = paramName } in
+  let thunk = { k = ELam, params = params, body = comp } in
+  let args = arrayNew () in
+  let _ = arrayPush args thunk in
+  { k = EApp, fn = h, args = args }
 
 parseHandle () =
   let _ = expectKw "handle" in
@@ -2804,6 +2853,8 @@ addExport info name entry =
   let _ =
     if entry.ek == EkValue then mapSet info.miExpVal name entry
     else if entry.ek == EkCtor then mapSet info.miExpCtor name entry
+    else if entry.ek == EkEffect then mapSet info.miExpEff name entry
+    else if entry.ek == EkOp then mapSet info.miExpOp name entry
     else mapSet info.miExpType name entry
   in
   0
@@ -2824,6 +2875,8 @@ bindEntriesGo entries i n scopeV scopeC scopeT =
     let _ =
       if entry.ek == EkValue then mapSet scopeV name entry.eObj
       else if entry.ek == EkCtor then mapSet scopeC name entry.eObj
+      else if entry.ek == EkEffect then mapSet (rScopeEff ()) name entry.eObj
+      else if entry.ek == EkOp then mapSet (rScopeOps ()) name entry.eObj
       else mapSet scopeT name entry.eObj
     in
     bindEntriesGo entries (i + 1) n scopeV scopeC scopeT
@@ -2846,6 +2899,8 @@ bindAllExports info =
   let _ = bindMapInto info.miExpVal scopeV in
   let _ = bindMapInto info.miExpCtor scopeC in
   let _ = bindMapInto info.miExpType scopeT in
+  let _ = bindMapInto info.miExpEff (rScopeEff ()) in
+  let _ = bindMapInto info.miExpOp (rScopeOps ()) in
   0
 
 bindMapInto src dst =
@@ -2864,6 +2919,7 @@ bindMapIntoGo keys i n src dst =
 lookupRuntimeExport minfo member =
   if mapHas minfo.miExpVal member then mapGet minfo.miExpVal member 0
   else if mapHas minfo.miExpCtor member then mapGet minfo.miExpCtor member 0
+  else if mapHas minfo.miExpOp member then mapGet minfo.miExpOp member 0
   else if mapHas minfo.miExpType member then rFail ("'" ++ minfo.miName ++ "." ++ member ++ "' is a type, not a value")
   else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ member ++ "'")
 
@@ -2879,6 +2935,8 @@ collectAllExports minfo out =
   let _ = collectMapEntries minfo.miExpVal out in
   let _ = collectMapEntries minfo.miExpCtor out in
   let _ = collectMapEntries minfo.miExpType out in
+  let _ = collectMapEntries minfo.miExpEff out in
+  let _ = collectMapEntries minfo.miExpOp out in
   0
 
 collectMapEntries src out =
@@ -2906,8 +2964,14 @@ selectItems minfo items i n out =
     let hasT = mapHas minfo.miExpType name in
     let hasV = mapHas minfo.miExpVal name in
     let hasC = mapHas minfo.miExpCtor name in
+    let hasE = mapHas minfo.miExpEff name in
+    let hasO = mapHas minfo.miExpOp name in
     let _ =
-      if hasT && (it.iKind != 0 || (hasV == 0 && hasC == 0)) then
+      if hasE && it.iKind == 0 then
+        appendEntry out name (mapGet minfo.miExpEff name 0)
+      else if hasO && it.iKind == 0 then
+        appendEntry out name (mapGet minfo.miExpOp name 0)
+      else if hasT && (it.iKind != 0 || (hasV == 0 && hasC == 0)) then
         let tent = mapGet minfo.miExpType name 0 in
         let _ = appendEntry out name tent in
         if it.iKind == 1 then
@@ -3263,7 +3327,29 @@ resolveExpr e scope =
   else if e.k == EAnnot then
     { k = RAnnot, expr = resolveExpr e.expr scope, tyAst = e.ty }
   else if e.k == EImpossible then { k = RImpossible }
+  else if e.k == EHandler then resolveHandlerLiteral e scope
   else rFail ("unsupported expression " ++ strFromInt e.k)
+
+resolveHandlerLiteral e scope =
+  let pid = freshVarId () in
+  let retLam =
+    if e.retClause == 0 then
+      let rpid = freshVarId () in
+      let rbody = { k = RVar, id = rpid, name = "_ret" } in
+      { k = RLam, paramIds = arrayOf1 rpid, body = rbody, lid = freshLamId (), handler = 0 }
+    else resolveHandleReturn e.retClause scope
+  in
+  let clauses = arrayNew () in
+  let seen = mapNew () in
+  let _ = resolveHandleClauses e.clauses 0 (arrayLength e.clauses) scope clauses seen in
+  let unitCtor = lookupUnitCtor () in
+  let unitExpr = { k = RConRef, ctor = unitCtor } in
+  let callArgs = arrayNew () in
+  let _ = arrayPush callArgs unitExpr in
+  let callComp = { k = RApp, fn = { k = RVar, id = pid, name = "__handler_comp" }, args = callArgs } in
+  let compLam = { k = RLam, paramIds = arrayNew (), body = callComp, lid = freshLamId (), handler = 0 } in
+  let hbody = { k = RHandle, compLam = compLam, retLam = retLam, clauses = clauses } in
+  { k = RLam, paramIds = arrayOf1 pid, body = hbody, lid = freshLamId (), handler = 1 }
 
 resolveNamedCtorExpr e scope =
   if hasCtorName e.name == 1 then
@@ -3417,6 +3503,7 @@ tryQualifierChain head fields m k scope =
 
 entryToExpr entry =
   if entry.ek == EkValue then resolveValueWrapper "" entry.eObj
+  else if entry.ek == EkOp then { k = ROp, op = entry.eObj }
   else { k = RConRef, ctor = entry.eObj }
 
 wrapRemainingProj base fields k m =
@@ -3496,12 +3583,12 @@ resolveApp e scope =
 
 resolveHandle e scope =
   let comp = resolveExpr e.comp scope in
-  let compLam = { k = RLam, paramIds = arrayNew (), body = comp, lid = freshLamId () } in
+  let compLam = { k = RLam, paramIds = arrayNew (), body = comp, lid = freshLamId (), handler = 0 } in
   let retLam =
     if e.retClause == 0 then
       let pid = freshVarId () in
       let body = { k = RVar, id = pid, name = "_ret" } in
-      { k = RLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId () }
+      { k = RLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId (), handler = 0 }
     else resolveHandleReturn e.retClause scope
   in
   let clauses = arrayNew () in
@@ -3519,7 +3606,7 @@ resolveHandleReturn ret scope =
     else rFail "return clause pattern must be a variable or _"
   in
   let body = resolveExpr ret.body newScope in
-  { k = RLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId () }
+  { k = RLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId (), handler = 0 }
 
 resolveHandleClauses raws i n scope clauses seen =
   if i >= n then 0
@@ -3541,7 +3628,7 @@ resolveHandleClauses raws i n scope clauses seen =
     let _ = if padUnit == 1 then arrayPush paramIds (freshVarId ()) else 0 in
     let _ = resolveHandleClausePats raw.hcPats 0 supplied newScope pseen paramIds in
     let body = resolveExpr raw.hcBody newScope in
-    let lam = { k = RLam, paramIds = paramIds, body = body, lid = freshLamId () } in
+    let lam = { k = RLam, paramIds = paramIds, body = body, lid = freshLamId (), handler = 0 } in
     let _ = arrayPush clauses { hcKind = raw.hcKind, hcOp = op, hcLambda = lam } in
     resolveHandleClauses raws (i + 1) n scope clauses seen
 
@@ -3569,7 +3656,16 @@ opArgIsUnit op =
     else 0
 
 lookupOpForHandler name =
-  if stringContainsDot name then rFail "qualified effect operations are not supported in B3 handlers"
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    let qual = joinSegs segs (m - 1) in
+    let member = arrayGet segs (m - 1) in
+    if mapHas (rQuals ()) qual then
+      let minfo = mapGet (rQuals ()) qual 0 in
+      if mapHas minfo.miExpOp member then (mapGet minfo.miExpOp member 0).eObj
+      else rFail ("module '" ++ minfo.miName ++ "' does not export effect operation '" ++ member ++ "'")
+    else rFail ("unknown module qualifier '" ++ qual ++ "' in handler")
   else if mapHas (rScopeOps ()) name then mapGet (rScopeOps ()) name 0
   else rFail ("unknown effect operation '" ++ name ++ "'")
 
@@ -3635,7 +3731,7 @@ resolveLambda params bodyAst scope =
   let body = resolveExpr bodyAst newScope in
   let lid = freshLamId () in
   let wrapped = wrapLambdaCases cases (arrayLength cases - 1) paramIds body in
-  { k = RLam, paramIds = paramIds, body = wrapped, lid = lid }
+  { k = RLam, paramIds = paramIds, body = wrapped, lid = lid, handler = 0 }
 
 resolveLambdaParams params i n scope seen paramIds cases =
   if i >= n then 0
@@ -5020,7 +5116,7 @@ inferExpr e env =
   else if k == ROp then rFail ("effect operation '" ++ e.op.opName ++ "' must be applied directly")
   else if k == RHandle then inferHandle e env
   else if k == RApp then inferApp e env
-  else if k == RLam then inferLam e env
+  else if k == RLam then if e.handler == 1 then inferHandlerLam e env else inferLam e env
   else if k == RLet then inferLet e env
   else if k == RIf then inferIf e env
   else if k == RCase then inferCase e env
@@ -5122,6 +5218,28 @@ inferOpArgs args argTys i n env =
     let aty = inferExpr (arrayGet args i) env in
     let _ = tySubsume aty (arrayGet argTys i) in
     inferOpArgs args argTys (i + 1) n env
+
+inferHandlerLam e env =
+  let pid = arrayGet e.paramIds 0 in
+  let env2 = mapCopy env in
+  let labels = mapNew () in
+  let _ = collectHandlerLabels e.body.clauses 0 (arrayLength e.body.clauses) labels in
+  let handledRow = tyRowId labels (arrayOf1 (tyFreshVar ())) in
+  let compTy = tyFreshVar () in
+  let paramTy = tyMakeFunEff (primUnit ()) handledRow compTy in
+  let _ = mapSet env2 (strFromInt pid) paramTy in
+  let bodyFrame = effPush () in
+  let bodyTy = inferExpr e.body env2 in
+  let _ = effPop () in
+  let row = effFrameToRow bodyFrame in
+  tyArrowChainEff (arrayOf1 paramTy) bodyTy row 0
+
+collectHandlerLabels clauses i n labels =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let _ = mapSet labels cl.hcOp.opEffectInfo.efLabel 1 in
+    collectHandlerLabels clauses (i + 1) n labels
 
 inferLam e env =
   let env2 = mapCopy env in
@@ -6121,7 +6239,7 @@ makeTemplateBox () =
   a
 
 makeModuleInfo name path =
-  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
+  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miExpEff = mapNew (), miExpOp = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
 
 pushClauseDecl clausesMap clauseNames decl =
   if mapHas clausesMap decl.name then
@@ -6232,12 +6350,25 @@ resolveRecordDeclFields tinfo fields i n =
     resolveRecordDeclFields tinfo fields (i + 1) n
 
 declareEffectDecl info decl =
-  let ef = { efName = decl.name, efLabel = decl.name, efOps = arrayNew () } in
+  let ef = { efName = decl.name, efLabel = decl.name, efParams = decl.params, efOps = arrayNew () } in
   let ops = decl.ops in
   let _ = declareEffectOps ef info ops 0 (arrayLength ops) in
   let _ = mapSet info.miLocalEff decl.name ef in
   let _ = mapSet (rScopeEff ()) decl.name ef in
+  let _ =
+    if decl.exportFlag == 1 then
+      let _ = addExport info decl.name (exportEntry EkEffect ef "" (arrayNew ())) in
+      exportEffectOps info ef.efOps 0 (arrayLength ef.efOps)
+    else 0
+  in
   0
+
+exportEffectOps info ops i n =
+  if i >= n then 0
+  else
+    let op = arrayGet ops i in
+    let _ = addExport info op.opName (exportEntry EkOp op "" (arrayNew ())) in
+    exportEffectOps info ops (i + 1) n
 
 declareEffectOps ef info ops i n =
   if i >= n then 0
@@ -6256,19 +6387,28 @@ declEffectName ef = ef.efName
 
 finishEffectDecl info decl =
   let ops = decl.ops in
-  let _ = finishEffectOps info ops 0 (arrayLength ops) in
+  let ef = mapGet info.miLocalEff decl.name 0 in
+  let varmap = mapNew () in
+  let _ = bindEffectParamTypes ef.efParams 0 (arrayLength ef.efParams) varmap in
+  let _ = finishEffectOps info ops varmap 0 (arrayLength ops) in
   0
 
-finishEffectOps info ops i n =
+bindEffectParamTypes params i n varmap =
+  if i >= n then 0
+  else
+    let key = arrayGet params i in
+    let _ = if mapHas varmap key then 0 else mapSet varmap key (tyFreshVar ()) in
+    bindEffectParamTypes params (i + 1) n varmap
+
+finishEffectOps info ops varmap i n =
   if i >= n then 0
   else
     let od = arrayGet ops i in
     let op = mapGet info.miLocalOp od.oname 0 in
-    let varmap = mapNew () in
     let ty = resolveTyAst od.ostype varmap in
     let sc = tyGeneralize ty in
     let _ = schemeBoxSet op.opSchemeBox sc in
-    finishEffectOps info ops (i + 1) n
+    finishEffectOps info ops varmap (i + 1) n
 
 sigExportMark sigExport name flag =
   if mapHas sigExport name then

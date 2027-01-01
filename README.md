@@ -16,7 +16,8 @@
 第四阶段加入自定义符号运算符与 `infixl`/`infixr`/`infix` fixity 声明；第五阶段加入
 `class` / `instance` / `deriving (Eq, Show)` 与内建 `showValue`；第六阶段加入命名字段
 构造子 `C@{...}` 与记录命名构造/模式；第七阶段加入括号内 `case`/`let` 缩进布局块；第八阶段加入 `impossible`、pattern
-guards 与 `(e : T)` 表达式类型标注。
+guards 与 `(e : T)` 表达式类型标注；第九阶段加入 effect 参数、跨模块 effect 导出/导入、
+一等 `handler` 值与 `with`。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
