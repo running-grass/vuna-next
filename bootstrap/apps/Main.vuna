@@ -508,19 +508,49 @@ lscanIntLit line col =
   let start = lget 1 in
   let _ = lscanIntLoop () in
   let text = strSubstring start (lget 1 - start) (lget 0) in
-  lemit TkIntLit (strToInt text) line col
+  lemit TkIntLit (parseIntLiteral text) line col
 
 lscanIntLoop () =
   let ch = lpeek 0 in
-  if ch >= 48 && ch <= 57 then
+  if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 then
     let _ = ladvanceOne () in
     lscanIntLoop ()
   else 0
+
+hexDigitVal ch =
+  if ch >= 48 && ch <= 57 then ch - 48
+  else if ch >= 65 && ch <= 70 then ch - 65 + 10
+  else if ch >= 97 && ch <= 102 then ch - 97 + 10
+  else 0 - 1
+
+digitsVal base text i n acc =
+  if i >= n then acc
+  else
+    let ch = strAt text i in
+    if ch == 95 then digitsVal base text (i + 1) n acc
+    else
+      let d = hexDigitVal ch in
+      if d < 0 || d >= base then fail ("invalid integer literal: " ++ text)
+      else digitsVal base text (i + 1) n (acc * base + d)
+
+parseIntLiteral text =
+  let n = strLength text in
+  if n >= 2 && strAt text 0 == 48 then
+    let c = strAt text 1 in
+    if c == 120 || c == 88 then digitsVal 16 text 2 n 0
+    else if c == 98 || c == 66 then digitsVal 2 text 2 n 0
+    else if c == 111 || c == 79 then digitsVal 8 text 2 n 0
+    else digitsVal 10 text 0 n 0
+  else digitsVal 10 text 0 n 0
 
 escapeChar esc =
   if esc == 110 then "\n"
   else if esc == 116 then "\t"
   else if esc == 114 then "\r"
+  else if esc == 98 then strFromCode 8
+  else if esc == 102 then strFromCode 12
+  else if esc == 118 then strFromCode 11
+  else if esc == 97 then strFromCode 7
   else if esc == 92 then "\\"
   else if esc == 34 then "\""
   else if esc == 48 then strFromCode 0
@@ -1214,9 +1244,11 @@ parseIndentedExpr () =
   let _ = pset 2 0 in
   let e = pExpr 0 in
   let _ = pskipNewlines () in
-  let _ = if (pcur ()).tk != TkDedent then perr ("expected end of indented block, got " ++ describeTok (pcur ())) else 0 in
-  let _ = padvance () in
-  e
+  if isKw "where" then e
+  else
+    let _ = if (pcur ()).tk != TkDedent then perr ("expected end of indented block, got " ++ describeTok (pcur ())) else 0 in
+    let _ = padvance () in
+    e
 
 parseRhs () =
   if (pcur ()).tk == TkNewline then parseIndentedExpr ()
@@ -1224,6 +1256,28 @@ parseRhs () =
     let e = pExprStart () in
     let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
     e
+
+parseClauseWhere body =
+  let atWhere = isKw "where" in
+  let atIndentedWhere = (pcur ()).tk == TkIndent && (ppeek 1).tk == TkIdent && (ppeek 1).tv == "where" in
+  if atWhere then parseWhereBindings body 1
+  else if atIndentedWhere then parseWhereBindings body 0
+  else body
+
+parseWhereBindings body skipHeaderIndent =
+  let _ = if skipHeaderIndent == 0 then padvance () else 0 in
+  let _ = padvance () in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'where'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented bindings after 'where'" else 0 in
+  let _ = padvance () in
+  let bindings = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseLetBindings bindings in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated where block" else 0 in
+  let _ = padvance () in
+  let _ = if (pcur ()).tk != TkDedent then perr "expected end of where clause block" else 0 in
+  let _ = padvance () in
+  { k = ELet, bindings = bindings, body = body }
 
 parseIf () =
   let _ = expectKw "if" in
@@ -1987,7 +2041,8 @@ parseTopDecl () =
       let pats = arrayNew () in
       let _ = parseClausePats pats in
       let _ = expectSym "=" in
-      let body = parseRhs () in
+      let body0 = parseRhs () in
+      let body = parseClauseWhere body0 in
       { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = t.tl }
 
 nameHasUpper s =

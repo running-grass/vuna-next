@@ -5,7 +5,8 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 
 **B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型，
 B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已完成前端语法/标准库扩充、
-编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀和更多标准库组合子）**：
+编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀、`where` 局部绑定、
+字面量扩展和更多标准库组合子）**：
 `bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
 模块加载 / 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap
 子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
@@ -93,7 +94,8 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
 - 注释：行注释 `-- ...`；可嵌套块注释 `{- ... {- ... -} ... -}`（跨行会更新位置）。
 - 标识符：字母/下划线开头，可包含数字和 `'`（如 `prime'`）。
 - 表达式：
-  - 整数字面量、字符串字面量（转义 `\n \t \r \\ \" \0`）。
+  - 整数字面量（支持十进制、`0x`/`0X` 十六进制、`0b`/`0B` 二进制、`0o`/`0O`
+    八进制以及数字间 `_` 分隔）；字符串字面量（转义 `\n \t \r \a \b \f \v \\ \" \0`）。
   - 三引号多行字符串 `"""..."""`：允许换行；支持同样的转义与 `${expr}` 插值。
   - 字符串插值 `"a=${expr}b"` / `"""...${expr}..."""`：只支持 `String` / `Int`
     （运行时按值类型转换）。
@@ -386,6 +388,11 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 - **Backtick 中缀**（第二阶段）：``x `f` y`` 左结合、优先级 8（高于 `* / %`），
   脱糖为普通应用 `f x y`；支持限定名（如 ``x `Mod.f` y``）。正例
   `tests/cases/15_b6_backtick.vuna`。
+- **`where` 局部绑定**（第三阶段）：函数子句体后可用缩进 `where` 块定义局部绑定
+  （单行或缩进函数体均支持，绑定语义同 `let`，可引用函数参数，按顺序求值）；正例
+  `tests/cases/17_b6_where.vuna`。
+- **字面量扩展**（第三阶段）：整数字面量支持下划线分隔与 `0x`/`0b`/`0o` 进制前缀；
+  字符转义追加 `\a \b \f \v`；正例 `tests/cases/18_b6_literals.vuna`。
 - 仍待补充的前端特性：自定义符号运算符、`deriving`/class/instance、
   命名构造子字段、括号内布局块等（见 B4 已知边界）。
 
@@ -401,6 +408,8 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   `mapResult`、`bindResult`、`zip`、`zipWith`、`flatMap`、`takeWhile`、`dropWhile`、
   `last`、`init`、`finToNat`、`vtoList`、`vfoldl`、`vzip`（正例
   `tests/cases/16_b6_stdlib2.vuna`）。
+- 第三阶段追加：`all`、`any`、`sum`、`product`、`lookup`（正例
+  `tests/cases/19_b6_stdlib3.vuna`）。
 - 模块内本地声明仍会遮蔽 Prelude 同名声明（例如 `tests/cases/11_qtt_vec.vuna`
   自己定义 `Nat`/`Vec` 仍可编译）。
 - 正例 `tests/cases/14_b6_stdlib.vuna` 覆盖上述标准库（包括 `index`/`vzipWith`）。
@@ -422,7 +431,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 - 自举锚点 `seed/c/vuna-seed.c` 已切换到新编译器生成的 C 固定点。由于新覆盖检查
   允许 Prelude 中的 `index`/`vzipWith`，更新锚点时先用新编译器的前一阶段产物生成
   完整 C，再由其编译自身验证固定点；之后 `scripts/check-selfhost.sh` 的 C 固定点与
-  seed1/seed2 两轮测试均通过（第二阶段后为 43 个测试）。
+  seed1/seed2 两轮测试均通过（第三阶段后为 46 个测试）。
 
 ## 内置原语（builtins）
 
@@ -523,4 +532,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，已完成两阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT。后续：完整 typed 编译器源码重写、自定义运算符等更多前端语法与标准库 |
+| B6（进行中，已完成三阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线。后续：完整 typed 编译器源码重写、自定义运算符等更多前端语法与标准库 |

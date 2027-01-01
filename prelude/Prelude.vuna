@@ -241,3 +241,23 @@ vfoldl f acc (VCons x xs) = vfoldl f (f acc x) xs
 export vzip : {a : Type} -> {b : Type} -> {n : Nat} -> Vec n a -> Vec n b -> Vec n (a, b)
 vzip VNil VNil = VNil
 vzip (VCons x xs) (VCons y ys) = VCons (x, y) (vzip xs ys)
+
+export all : (a -> Bool) -> List a -> Bool
+all _ Nil = True
+all p (Cons x xs) = p x && all p xs
+
+export any : (a -> Bool) -> List a -> Bool
+any _ Nil = False
+any p (Cons x xs) = p x || any p xs
+
+export sum : List Int -> Int
+sum Nil = 0
+sum (Cons x xs) = x + sum xs
+
+export product : List Int -> Int
+product Nil = 1
+product (Cons x xs) = x * product xs
+
+export lookup : (a -> a -> Bool) -> a -> List (a, b) -> Maybe b
+lookup _ _ Nil = Nothing
+lookup eq k (Cons (x, y) xs) = if eq k x then Just y else lookup eq k xs

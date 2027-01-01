@@ -5,18 +5,19 @@
 目标：参考 vuna 当前前端语法，实现 **Koka 式效应系统 + Idris2 式依赖类型 / QTT**，
 最终自举，使用原生 native 后端，无 tracing GC。
 
-当前状态：**B6 进行中（已完成两阶段：前端语法/标准库扩充、编译器源码 typed ADT
+当前状态：**B6 进行中（已完成三阶段：前端语法/标准库扩充、编译器源码 typed ADT
 重写、锚点切换）**。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），
 实现 ADT / 记录 / 泛型、Koka 式效应行/handler/一次性续延、B4 多重量/依赖 Pi/归纳族/
 终止检查、B5 无 tracing GC 的引用计数与作用域 drop；B6 加入嵌套块注释、三引号多行
 字符串、带 `'` 标识符、Prelude 的 `Nat`/`Fin`/`Vec` 依赖类型标准库与跨列索引覆盖检查，
 并将编译器内部 kind 标签（含 `HandlerKind`）改为 typed ADT、token 改为 typed record；
-第二阶段又加入 backtick 中缀调用与更多 Prelude 的列表/Maybe/Result/Fin/Vec 组合子。
+第二阶段又加入 backtick 中缀调用与更多 Prelude 的列表/Maybe/Result/Fin/Vec 组合子；
+第三阶段加入 `where` 局部绑定、带下划线/进制前缀的整数字面量，以及更多列表标准库函数。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
 B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 git 历史）。详细规范、
-语法子集、运行时模型、B4/B5 性能基线见 [docs/bootstrap.md](docs/bootstrap.md) 与
+语法子集、运行时模型、B4–B6 性能基线见 [docs/bootstrap.md](docs/bootstrap.md) 与
 [docs/performance.md](docs/performance.md)。
 
 ## 上手
@@ -62,4 +63,6 @@ docs/               设计与规范文档
   多行字符串 `"""..."""`、`'` 标识符）、扩充 Prelude（`Nat`/`Fin`/`Vec`、列表工具、
   跨列索引覆盖检查）、用 typed ADT/record 重写编译器内部 kind/token 表示并切换自举锚点；
   第二阶段加入 backtick 中缀调用、更多列表/Maybe/Result/Fin/Vec 标准库组合子，以及
-  `HandlerKind` typed ADT。完整 typed 编译器源码重写、更多前端语法与标准库仍在继续
+  `HandlerKind` typed ADT；第三阶段加入 `where` 局部绑定、整数字面量下划线/`0x`/`0b`/`0o`
+  与 `all`/`any`/`sum`/`product`/`lookup`。完整 typed 编译器源码重写、更多前端语法与
+  标准库仍在继续；编译性能基线见 `docs/performance.md`
