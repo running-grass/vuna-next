@@ -95,6 +95,11 @@ int rt_map_has(Val m, Val k);
 void rt_map_remove(Val m, Val k);
 Val rt_map_keys(Val m);
 
+/* Effect handlers / one-shot continuations (B3) */
+Val rt_perform(uint32_t opId, uint32_t argc, Val *argv);
+Val rt_handle_run(Val comp, Val ret, uint32_t nops,
+                  const uint32_t *opIds, const int *opKinds, Val *clauses);
+
 /* Errors */
 void rt_panic(const char *msg);
 void rt_match_fail(void);

@@ -1,2 +1,2 @@
-main : () -> ()
+main : () ->{io} ()
 main () = println (1 + "x")

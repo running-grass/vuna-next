@@ -1,5 +1,5 @@
 bad : a -> b -> a
 bad x y = y
 
-main : () -> ()
+main : () ->{io} ()
 main () = println "x"

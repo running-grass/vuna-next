@@ -1,0 +1,10 @@
+effect ask
+  ctl ask : Int -> Int
+
+run : (() ->{ask} Int) -> Int
+run comp = handle (comp ())
+  return x -> x
+  fun ask n -> n
+
+main : () ->{io} ()
+main () = println (strFromInt (run (\u => ask 1)))

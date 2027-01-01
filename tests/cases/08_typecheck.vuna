@@ -22,7 +22,7 @@ classify m = case m of
 updateConfig : Config -> Config
 updateConfig c = { c | retries = c.retries + 1 }
 
-main : () -> ()
+main : () ->{io} ()
 main () =
   let
     e = eitherMap (\n => n * 2) (Left 21)

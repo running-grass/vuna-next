@@ -2,7 +2,7 @@ data Color(..) : Type where
   Red : Color
   Green : Color
 
-main : () -> ()
+main : () ->{io} ()
 main () =
   let s = case Red of
     Red => "r"

@@ -1,5 +1,5 @@
 wrong : Maybe Int
 wrong = Just "x"
 
-main : () -> ()
+main : () ->{io} ()
 main () = println "x"

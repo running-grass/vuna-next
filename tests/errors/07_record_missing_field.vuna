@@ -5,5 +5,5 @@ record Point where
 bad : Point
 bad = { x = 1 }
 
-main : () -> ()
+main : () ->{io} ()
 main () = println "x"

@@ -29,6 +29,7 @@ eList = 23
 eCons = 24
 eBinOp = 25
 eUnary = 26
+eHandle = 27
 
 -- Surface type kinds
 stName = 60
@@ -38,6 +39,7 @@ stRecord = 63
 stUnit = 64
 stApp = 65
 stRow = 66
+stEffRow = 67
 
 -- Internal type node kinds (B2 type checker)
 tyVar = 200
@@ -47,6 +49,14 @@ tyTuple = 203
 tyRecord = 204
 tyAny = 205
 tyRigid = 206
+tyRow = 207
+
+-- Effect-operation / handler constants (B3)
+dEffect = 55
+hkFun = 0
+hkCtl = 1
+hkLinearCtl = 2
+hkFinalCtl = 3
 
 -- Pattern kinds
 pWild = 30
@@ -101,6 +111,8 @@ rTuple = 116
 rBinOp = 117
 rUnOp = 118
 rArg = 119
+rOp = 120
+rHandle = 121
 
 -- ---------------------------------------------------------------
 -- Small helpers
@@ -273,6 +285,7 @@ freshLamId () = newCounter 4
 
 gCounters = makeCounters ()
 gCtors = arrayNew ()
+gOps = arrayNew ()
 gFuncs = arrayNew ()
 gVals = arrayNew ()
 gModules = arrayNew ()
@@ -770,7 +783,7 @@ isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "forall"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall"
 
 isLowerIdent s =
   let c = strAt s 0 in
@@ -1003,6 +1016,7 @@ pPrimary () =
     if t.tv == "if" then parseIf ()
     else if t.tv == "let" then parseLet ()
     else if t.tv == "case" then parseCase ()
+    else if t.tv == "handle" then parseHandle ()
     else if isReservedWord t.tv then
       perr ("unexpected keyword '" ++ t.tv ++ "'")
     else
@@ -1331,7 +1345,7 @@ parseExplicitBinderArrow () =
   let _ = expectSym ")" in
   let _ = expectSym "->" in
   let ret = parseTypeArrow () in
-  { k = stArrow, arg = arg, ret = ret }
+  { k = stArrow, arg = arg, ret = ret, row = emptyEffRowAst () }
 
 braceIsRecordType () =
   if isSym "{" then
@@ -1351,12 +1365,32 @@ braceScanColon i closeIdx found =
     let _ = if t.tk == tkSym && t.tv == ":" then arraySet found 0 1 else 0 in
     braceScanColon (i + 1) closeIdx found
 
-parseEffectTail () =
+emptyEffRowAst () =
+  { names = arrayNew (), tail = "" }
+
+parseEffectRowAst () =
   if isSym "{" && braceIsRecordType () == 0 then
-    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
-    let _ = if closeIdx < 0 then perr "unterminated effect row" else 0 in
-    pset 1 (closeIdx + 1)
-  else 0
+    let _ = expectSym "{" in
+    let names = arrayNew () in
+    let tailBox = arrayNew () in
+    let _ = arrayPush tailBox "" in
+    let _ = if acceptSym "}" == 1 then 0 else parseEffectRowRest names tailBox in
+    { names = names, tail = arrayGet tailBox 0 }
+  else emptyEffRowAst ()
+
+parseEffectRowRest names tailBox =
+  let n = expectIdent () in
+  let _ = arrayPush names n in
+  if acceptSym "|" == 1 then
+    let t = expectIdent () in
+    let _ = arraySet tailBox 0 t in
+    let _ = expectSym "}" in
+    0
+  else if acceptSym "," == 1 then
+    parseEffectRowRest names tailBox
+  else
+    let _ = expectSym "}" in
+    0
 
 parseType () = parseTypeArrow ()
 
@@ -1370,9 +1404,9 @@ parseTypeArrow () =
   else
     let lhs = parseTypeApp () in
     if acceptSym "->" == 1 then
-      let _ = parseEffectTail () in
+      let row = parseEffectRowAst () in
       let ret = parseTypeArrow () in
-      { k = stArrow, arg = lhs, ret = ret }
+      { k = stArrow, arg = lhs, ret = ret, row = row }
     else lhs
 
 parseTypeApp () =
@@ -1766,6 +1800,10 @@ parseTopDecl () =
     { k = dImport, module = modname, alias = "", qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
   else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
   else if kw == "record" then parseRecordDecl exportFlag t.tl
+  else if kw == "effect" then parseEffect exportFlag t.tl 0
+  else if kw == "linear" && (ppeek 1).tk == tkIdent && (ppeek 1).tv == "effect" then
+    let _ = padvance () in
+    parseEffect exportFlag t.tl 1
   else if kw == "axiom" then
     let _ = padvance () in
     let name = expectIdent () in
@@ -1788,6 +1826,118 @@ parseTopDecl () =
       let _ = expectSym "=" in
       let body = parseRhs () in
       { k = dClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = t.tl }
+
+nameHasUpper s =
+  nameHasUpperGo s 0 (strLength s)
+
+nameHasUpperGo s i n =
+  if i >= n then 0
+  else
+    let c = strAt s i in
+    if c >= 65 && c <= 90 then 1 else nameHasUpperGo s (i + 1) n
+
+skipToNewline () =
+  let t = pcur () in
+  if t.tk == tkNewline || t.tk == tkDedent || t.tk == tkEof then 0
+  else if t.tk == tkSym && t.tv == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipToNewline ()
+  else if t.tk == tkSym && t.tv == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipToNewline ()
+  else
+    let _ = padvance () in
+    skipToNewline ()
+
+parseEffect exportFlag line isLinear =
+  let _ = expectKw "effect" in
+  let name = expectIdent () in
+  let _ = if nameHasUpper name == 1 then perr "effect name must be lowercase" else 0 in
+  let _ = skipToNewline () in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else perr "expected newline after effect header" in
+  let _ = if (pcur ()).tk != tkIndent then perr "expected indented operation block after effect" else 0 in
+  let _ = padvance () in
+  let ops = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseEffectOps ops in
+  let _ = if (pcur ()).tk != tkDedent then perr "unterminated effect declaration" else 0 in
+  let _ = padvance () in
+  { k = dEffect, name = name, ops = ops, exportFlag = exportFlag, isLinear = isLinear, line = line }
+
+parseEffectOps ops =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated effect declaration"
+  else
+    let line = (pcur ()).tl in
+    let kind = parseHandlerKind () in
+    let opname = expectIdent () in
+    let _ = expectSym ":" in
+    let stype = parseType () in
+    let arity = arrowChainArity stype in
+    let _ = arrayPush ops { oname = opname, okind = kind, ostype = stype, oarity = arity, oline = line } in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseEffectOps ops
+
+parseHandlerKind () =
+  if acceptKw "fun" == 1 then hkFun
+  else
+    let linearFlag = if acceptKw "linear" == 1 then 1 else 0 in
+    let finalFlag = if acceptKw "final" == 1 then 1 else 0 in
+    if acceptKw "ctl" == 1 then
+      if linearFlag == 1 then hkLinearCtl
+      else if finalFlag == 1 then hkFinalCtl
+      else hkCtl
+    else perr "expected fun or ctl operation clause"
+
+parseHandle () =
+  let _ = expectKw "handle" in
+  let comp = pExprStart () in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else perr "expected newline after handle expression" in
+  let _ = if (pcur ()).tk != tkIndent then perr "expected indented handler clauses" else 0 in
+  let _ = padvance () in
+  let clauses = arrayNew () in
+  let retBox = arrayNew () in
+  let _ = arrayPush retBox 0 in
+  let _ = pskipNewlines () in
+  let _ = parseHandleClauses clauses retBox in
+  let _ = if (pcur ()).tk != tkDedent then perr "unterminated handle expression" else 0 in
+  let _ = padvance () in
+  { k = eHandle, comp = comp, retClause = arrayGet retBox 0, clauses = clauses }
+
+parseHandleClauses clauses retBox =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated handle expression"
+  else
+    let _ =
+      if isKw "return" then
+        let _ = padvance () in
+        let pat = parsePatAtom () in
+        let _ = expectSym "->" in
+        let body = parseBranch () in
+        let _ = if arrayGet retBox 0 != 0 then perr "duplicate return clause in handle" else arraySet retBox 0 { pat = pat, body = body } in
+        0
+      else
+        let line = (pcur ()).tl in
+        let kind = parseHandlerKind () in
+        let op = parseQualifiedName () in
+        let pats = arrayNew () in
+        let _ = parseHandleClausePats pats in
+        let _ = expectSym "->" in
+        let body = parseBranch () in
+        arrayPush clauses { hcKind = kind, hcOp = op, hcPats = pats, hcBody = body, hcLine = line }
+    in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseHandleClauses clauses retBox
+
+parseHandleClausePats pats =
+  if isSym "->" then 0
+  else if (pcur ()).tk == tkNewline || (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then
+    perr "expected '->' in handler clause"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseHandleClausePats pats
 
 parseClausePats pats =
   if isSym "=" then 0
@@ -1933,6 +2083,8 @@ makeRs () =
   let _ = arrayPush a (mapNew ()) in
   let _ = arrayPush a "" in
   let _ = arrayPush a "" in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
   a
 
 gRs = makeRs ()
@@ -1942,6 +2094,8 @@ rScopeT () = arrayGet gRs 2
 rQuals () = arrayGet gRs 3
 rPath () = arrayGet gRs 4
 rName () = arrayGet gRs 5
+rScopeOps () = arrayGet gRs 6
+rScopeEff () = arrayGet gRs 7
 
 setRModule name path =
   let _ = arraySet gRs 0 (mapNew ()) in
@@ -1949,7 +2103,9 @@ setRModule name path =
   let _ = arraySet gRs 2 (mapNew ()) in
   let _ = arraySet gRs 3 (mapNew ()) in
   let _ = arraySet gRs 4 path in
-  arraySet gRs 5 name
+  let _ = arraySet gRs 5 name in
+  let _ = arraySet gRs 6 (mapNew ()) in
+  arraySet gRs 7 (mapNew ())
 
 rFail msg = fail (rPath () ++ ": " ++ msg)
 
@@ -2314,6 +2470,7 @@ resolveExpr e scope =
   else if e.k == eIf then
     { k = rIf, cond = resolveExpr e.cond scope, thenE = resolveExpr e.thenE scope, elseE = resolveExpr e.elseE scope }
   else if e.k == eCase then resolveCaseEx e scope
+  else if e.k == eHandle then resolveHandle e scope
   else if e.k == eLet then resolveLetCall e.bindings e.body scope
   else if e.k == eLam then resolveLambda e.params e.body scope
   else if e.k == eBinOp then
@@ -2377,6 +2534,8 @@ resolveVar name scope =
     resolveValueWrapper name (mapGet (rScopeV ()) name 0)
   else if mapHas (rScopeC ()) name then
     { k = rConRef, ctor = mapGet (rScopeC ()) name 0 }
+  else if mapHas (rScopeOps ()) name then
+    { k = rOp, op = mapGet (rScopeOps ()) name 0 }
   else if mapHas gBuiltins name then
     { k = rBuiltin, info = mapGet gBuiltins name 0 }
   else rFail ("unbound name '" ++ name ++ "'")
@@ -2500,6 +2659,85 @@ resolveApp e scope =
     { k = rApp, fn = fn, args = rargs }
   else
     { k = rApp, fn = fn, args = rargs }
+
+resolveHandle e scope =
+  let comp = resolveExpr e.comp scope in
+  let compLam = { k = rLam, paramIds = arrayNew (), body = comp, lid = freshLamId () } in
+  let retLam =
+    if e.retClause == 0 then
+      let pid = freshVarId () in
+      let body = { k = rVar, id = pid, name = "_ret" } in
+      { k = rLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId () }
+    else resolveHandleReturn e.retClause scope
+  in
+  let clauses = arrayNew () in
+  let seen = mapNew () in
+  let _ = resolveHandleClauses e.clauses 0 (arrayLength e.clauses) scope clauses seen in
+  { k = rHandle, compLam = compLam, retLam = retLam, clauses = clauses }
+
+resolveHandleReturn ret scope =
+  let newScope = mapCopy scope in
+  let seen = mapNew () in
+  let rpat = resolvePat ret.pat newScope seen in
+  let pid =
+    if rpat.k == pVar then rpat.id
+    else if rpat.k == pWild then freshVarId ()
+    else rFail "return clause pattern must be a variable or _"
+  in
+  let body = resolveExpr ret.body newScope in
+  { k = rLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId () }
+
+resolveHandleClauses raws i n scope clauses seen =
+  if i >= n then 0
+  else
+    let raw = arrayGet raws i in
+    let op = lookupOpForHandler raw.hcOp in
+    let _ = if raw.hcKind != op.opKind then rFail ("handler clause kind mismatch for operation '" ++ op.opName ++ "'") else 0 in
+    let _ = if mapHas seen op.opName then rFail ("duplicate handler clause for operation '" ++ op.opName ++ "'") else 0 in
+    let _ = mapSet seen op.opName 1 in
+    let expectedPats = if raw.hcKind == hkFun then op.opArity else if raw.hcKind == hkCtl || raw.hcKind == hkLinearCtl then op.opArity + 1 else op.opArity in
+    let supplied = arrayLength raw.hcPats in
+    let padUnit = if supplied == expectedPats - 1 && opArgIsUnit op == 1 then 1 else 0 in
+    let _ = if supplied != expectedPats && padUnit == 0 then
+      rFail ("handler clause for '" ++ op.opName ++ "' expects " ++ strFromInt expectedPats ++ " patterns, got " ++ strFromInt supplied)
+    else 0 in
+    let newScope = mapCopy scope in
+    let pseen = mapNew () in
+    let paramIds = arrayNew () in
+    let _ = if padUnit == 1 then arrayPush paramIds (freshVarId ()) else 0 in
+    let _ = resolveHandleClausePats raw.hcPats 0 supplied newScope pseen paramIds in
+    let body = resolveExpr raw.hcBody newScope in
+    let lam = { k = rLam, paramIds = paramIds, body = body, lid = freshLamId () } in
+    let _ = arrayPush clauses { hcKind = raw.hcKind, hcOp = op, hcLambda = lam } in
+    resolveHandleClauses raws (i + 1) n scope clauses seen
+
+resolveHandleClausePats pats i n scope seen paramIds =
+  if i >= n then 0
+  else
+    let rpat = resolvePat (arrayGet pats i) scope seen in
+    let _ =
+      if rpat.k == pVar then arrayPush paramIds rpat.id
+      else if rpat.k == pWild then arrayPush paramIds (freshVarId ())
+      else if rpat.k == pCon && rpat.name == "Unit" && arrayLength rpat.args == 0 then arrayPush paramIds (freshVarId ())
+      else rFail "B3 handler clause patterns must be variables, _ or ()"
+    in
+    resolveHandleClausePats pats (i + 1) n scope seen paramIds
+
+opArgIsUnit op =
+  let cty = tyInstantiate (schemeBoxGet op.opSchemeBox) 0 in
+  let parts = tySplitArrows cty in
+  if arrayLength parts.args != 1 then 0
+  else
+    let r = tyResolve (arrayGet parts.args 0) in
+    if tyKind r == tyCon then
+      let name = lastDottedSegment (arrayGet (tyNode r) 1) in
+      if name == "Unit" then 1 else 0
+    else 0
+
+lookupOpForHandler name =
+  if stringContainsDot name then rFail "qualified effect operations are not supported in B3 handlers"
+  else if mapHas (rScopeOps ()) name then mapGet (rScopeOps ()) name 0
+  else rFail ("unknown effect operation '" ++ name ++ "'")
 
 resolveCaseEx e scope =
   let scrut = resolveExpr e.scrut scope in
@@ -2625,6 +2863,8 @@ gTyNodes = makeTyStore ()
 gTyPrims = makePrimSlots ()
 gBuiltinSchemes = mapNew ()
 gTyCtors = mapNew ()
+gEffStack = arrayNew ()
+gEffTopBox = arrayOf1 0
 
 tyNode id = arrayGet gTyNodes id
 tyKind id = arrayGet (tyNode id) 0
@@ -2658,10 +2898,14 @@ tyConId name args =
   arrayLength gTyNodes - 1
 
 tyFunId arg ret =
+  tyMakeFunEff arg (tyEmptyRowId ()) ret
+
+tyMakeFunEff arg row ret =
   let n = arrayNew () in
   let _ = arrayPush n tyFun in
   let _ = arrayPush n arg in
   let _ = arrayPush n ret in
+  let _ = arrayPush n row in
   let _ = arrayPush gTyNodes n in
   arrayLength gTyNodes - 1
 
@@ -2679,6 +2923,16 @@ tyRecordId fields open =
   let _ = arrayPush n open in
   let _ = arrayPush gTyNodes n in
   arrayLength gTyNodes - 1
+
+tyRowId labels tails =
+  let n = arrayNew () in
+  let _ = arrayPush n tyRow in
+  let _ = arrayPush n labels in
+  let _ = arrayPush n tails in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyEmptyRowId () = tyRowId (mapNew ()) (arrayNew ())
 
 canonicalTypeName label fallback =
   if mapHas (rScopeT ()) label then (mapGet (rScopeT ()) label 0).tiCanonical
@@ -2752,7 +3006,34 @@ tyFunToString n =
   let ar = tyResolve a in
   let astr = tyToString a in
   let argStr = if tyKind ar == tyFun then "(" ++ astr ++ ")" else astr in
-  argStr ++ " -> " ++ tyToString r
+  let rowStr = tyRowToString (arrayGet n 3) in
+  if rowStr == "" then argStr ++ " -> " ++ tyToString r
+  else argStr ++ " ->{" ++ rowStr ++ "} " ++ tyToString r
+
+tyRowToString rowId =
+  let f = rowFlatten rowId in
+  let keys = mapKeys f.labels in
+  let parts = arrayNew () in
+  let _ = tyRowLabelStrings keys 0 (arrayLength keys) parts in
+  let _ = tyRowTailStrings f.tails 0 (arrayLength f.tails) parts in
+  if arrayLength parts == 0 then "" else cat (joinWith parts ", ")
+
+tyRowLabelStrings keys i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet keys i) in
+    tyRowLabelStrings keys (i + 1) n out
+
+tyRowTailStrings tails i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out ("r" ++ strFromInt (arrayGet tails i)) in
+    tyRowTailStrings tails (i + 1) n out
+
+lookupEffectLabel name =
+  if name == "io" then 1
+  else if mapHas (rScopeEff ()) name then 1
+  else 0
 
 tyTupleToString items =
   let parts = arrayNew () in
@@ -2788,9 +3069,12 @@ tyOccurs v t =
     if k == tyVar || k == tyRigid || k == tyAny then 0
     else if k == tyCon then tyOccursList vv (arrayGet n 2)
     else if k == tyFun then
-      if tyOccurs vv (arrayGet n 1) == 1 then 1 else tyOccurs vv (arrayGet n 2)
+      if tyOccurs vv (arrayGet n 1) == 1 then 1
+      else if tyOccurs vv (arrayGet n 2) == 1 then 1
+      else tyOccurs vv (arrayGet n 3)
     else if k == tyTuple then tyOccursList vv (arrayGet n 1)
     else if k == tyRecord then tyOccursRecord vv (arrayGet n 1)
+    else if k == tyRow then tyOccursList vv (arrayGet n 2)
     else 0
 
 tyOccursList v arr =
@@ -2811,6 +3095,125 @@ tyOccursMapKeys v fields keys i n =
     let k = arrayGet keys i in
     if tyOccurs v (mapGet fields k 0) == 1 then 1
     else tyOccursMapKeys v fields keys (i + 1) n
+
+rowFlatten rowId =
+  let labels = mapNew () in
+  let tails = arrayNew () in
+  let seen = mapNew () in
+  let _ = rowFlattenInto rowId labels tails seen in
+  { labels = labels, tails = tails }
+
+rowFlattenInto rowId labels tails seen =
+  let r = tyResolve rowId in
+  let key = strFromInt r in
+  if mapHas seen key then 0
+  else
+    let _ = mapSet seen key 1 in
+    let k = tyKind r in
+    if k == tyRow then
+      let n = tyNode r in
+      let lm = arrayGet n 1 in
+      let keys = mapKeys lm in
+      let _ = rowCopyLabels keys 0 (arrayLength keys) labels in
+      let ts = arrayGet n 2 in
+      let _ = rowFlattenTails ts 0 (arrayLength ts) labels tails seen in
+      0
+    else if k == tyVar || k == tyRigid then
+      if rowArrayHasId tails r == 1 then 0 else arrayPush tails r
+    else if k == tyAny then 0
+    else rFail ("type error: invalid effect row " ++ tyToString r)
+
+rowCopyLabels keys i n labels =
+  if i >= n then 0
+  else
+    let _ = mapSet labels (arrayGet keys i) 1 in
+    rowCopyLabels keys (i + 1) n labels
+
+rowFlattenTails ts i n labels tails seen =
+  if i >= n then 0
+  else
+    let _ = rowFlattenInto (arrayGet ts i) labels tails seen in
+    rowFlattenTails ts (i + 1) n labels tails seen
+
+rowArrayHasId arr id =
+  rowArrayHasIdGo arr id 0 (arrayLength arr)
+
+rowArrayHasIdGo arr id i n =
+  if i >= n then 0
+  else if arrayGet arr i == id then 1
+  else rowArrayHasIdGo arr id (i + 1) n
+
+rowSubsume actual expected =
+  let a = rowFlatten actual in
+  let e = rowFlatten expected in
+  let extraLabels = arrayNew () in
+  let akeys = mapKeys a.labels in
+  let _ = rowCollectExtraLabels akeys 0 (arrayLength akeys) e.labels extraLabels in
+  let extraTails = arrayNew () in
+  let _ = rowCollectExtraTails a.tails 0 (arrayLength a.tails) e.tails extraTails in
+  if arrayLength extraLabels == 0 && arrayLength extraTails == 0 then 1
+  else
+    let absorber = rowFindFlexTail e.tails 0 (arrayLength e.tails) in
+    if absorber < 0 then 0
+    else
+      let lm = mapNew () in
+      let _ = rowMarkLabels extraLabels 0 (arrayLength extraLabels) lm in
+      let row = tyRowId lm extraTails in
+      let _ = tyUnify absorber row in
+      1
+
+rowCollectExtraLabels keys i n elabels out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = if mapHas elabels k then 0 else arrayPush out k in
+    rowCollectExtraLabels keys (i + 1) n elabels out
+
+rowCollectExtraTails tails i n etails out =
+  if i >= n then 0
+  else
+    let t = tyResolve (arrayGet tails i) in
+    let _ =
+      if rowArrayHasId etails t == 1 then 0
+      else if tyKind t == tyVar then
+        let _ = tyUnify t (tyEmptyRowId ()) in
+        0
+      else arrayPush out t
+    in
+    rowCollectExtraTails tails (i + 1) n etails out
+
+rowMarkLabels labels i n lm =
+  if i >= n then 0
+  else
+    let _ = mapSet lm (arrayGet labels i) 1 in
+    rowMarkLabels labels (i + 1) n lm
+
+rowFindFlexTail tails i n =
+  if i >= n then (0 - 1)
+  else
+    let t = tyResolve (arrayGet tails i) in
+    if tyKind t == tyVar then t
+    else rowFindFlexTail tails (i + 1) n
+
+tyUnifyRows a b =
+  if rowSubsume a b == 1 then rowSubsume b a else 0
+
+tySubsume actual expected =
+  let ra = tyResolve actual in
+  let rb = tyResolve expected in
+  if ra == rb then 0
+  else
+    let ka = tyKind ra in
+    let kb = tyKind rb in
+    if ka == tyAny || kb == tyAny then 0
+    else if ka == tyFun && kb == tyFun then
+      let na = tyNode ra in
+      let nb = tyNode rb in
+      let _ = tySubsume (arrayGet na 1) (arrayGet nb 1) in
+      let _ = tySubsume (arrayGet na 2) (arrayGet nb 2) in
+      let i = rowSubsume (arrayGet na 3) (arrayGet nb 3) in
+      if i == 1 then 0 else tyUnifyFail ra rb
+    else tyUnify ra rb
 
 tyUnify a b =
   let ra = tyResolve a in
@@ -2837,7 +3240,8 @@ tyUnify a b =
       else tyUnifyLists (arrayGet na 2) (arrayGet nb 2) 0 (arrayLength (arrayGet na 2))
     else if ka == tyFun then
       let _ = tyUnify (arrayGet na 1) (arrayGet nb 1) in
-      tyUnify (arrayGet na 2) (arrayGet nb 2)
+      let _ = tyUnify (arrayGet na 2) (arrayGet nb 2) in
+      tyUnifyRows (arrayGet na 3) (arrayGet nb 3)
     else if ka == tyTuple then
       let ia = arrayGet na 1 in
       let ib = arrayGet nb 1 in
@@ -2898,20 +3302,21 @@ tyAddExtraFieldsGo keys src dst i n =
     let _ = mapSet dst k (mapGet src k 0) in
     tyAddExtraFieldsGo keys src dst (i + 1) n
 
-tyMakeFun arg ret = tyFunId arg ret
+tyMakeFun arg ret = tyMakeFunEff arg (tyEmptyRowId ()) ret
 
-tyApplyType fnTy argTy =
+tyApplyTypeInfo fnTy argTy =
   let r = tyResolve fnTy in
   let k = tyKind r in
-  if k == tyAny then primAny ()
+  if k == tyAny then { ret = primAny (), row = tyEmptyRowId () }
   else if k == tyFun then
     let n = tyNode r in
-    let _ = tyUnify (arrayGet n 1) argTy in
-    arrayGet n 2
+    let _ = tySubsume argTy (arrayGet n 1) in
+    { ret = arrayGet n 2, row = arrayGet n 3 }
   else if k == tyVar then
     let ret = tyFreshVar () in
-    let _ = tyUnify r (tyMakeFun argTy ret) in
-    ret
+    let row = tyRowId (mapNew ()) (arrayOf1 (tyFreshVar ())) in
+    let _ = tyUnify r (tyMakeFunEff argTy row ret) in
+    { ret = ret, row = row }
   else
     rFail ("type error: expected a function, got " ++ tyToString r)
 
@@ -2933,11 +3338,14 @@ tyFreeVars ty vars seen =
     tyFreeVarsList (arrayGet n 2) vars seen 0 (arrayLength (arrayGet n 2))
   else if k == tyFun then
     let _ = tyFreeVars (arrayGet n 1) vars seen in
-    tyFreeVars (arrayGet n 2) vars seen
+    let _ = tyFreeVars (arrayGet n 2) vars seen in
+    tyFreeVars (arrayGet n 3) vars seen
   else if k == tyTuple then
     tyFreeVarsList (arrayGet n 1) vars seen 0 (arrayLength (arrayGet n 1))
   else if k == tyRecord then
     tyFreeVarsRecord (arrayGet n 1) vars seen
+  else if k == tyRow then
+    tyFreeVarsList (arrayGet n 2) vars seen 0 (arrayLength (arrayGet n 2))
   else 0
 
 tyFreeVarsList arr vars seen i n =
@@ -2979,7 +3387,10 @@ tyCloneSubst ty subst =
   else if k == tyFun then
     let a = tyCloneSubst (arrayGet n 1) subst in
     let ret = tyCloneSubst (arrayGet n 2) subst in
-    tyFunId a ret
+    let row = tyCloneSubstRow (arrayGet n 3) subst in
+    tyMakeFunEff a row ret
+  else if k == tyRow then
+    tyCloneSubstRow r subst
   else if k == tyTuple then
     let oldItems = arrayGet n 1 in
     let newItems = arrayNew () in
@@ -3006,6 +3417,40 @@ tyCloneRecordFields keys i n old new subst =
     let _ = mapSet new k (tyCloneSubst (mapGet old k 0) subst) in
     tyCloneRecordFields keys (i + 1) n old new subst
 
+tyCloneSubstRow rowId subst =
+  let r = tyResolve rowId in
+  if tyKind r == tyRow then
+    let n = tyNode r in
+    let oldLabels = arrayGet n 1 in
+    let keys = mapKeys oldLabels in
+    let newLabels = mapNew () in
+    let _ = tyCopyRowLabels keys 0 (arrayLength keys) newLabels in
+    let oldTails = arrayGet n 2 in
+    let newTails = arrayNew () in
+    let _ = tyCloneRowTails oldTails 0 (arrayLength oldTails) newTails subst in
+    tyRowId newLabels newTails
+  else tyCloneSubst r subst
+
+tyCopyRowLabels keys i n out =
+  if i >= n then 0
+  else
+    let _ = mapSet out (arrayGet keys i) 1 in
+    tyCopyRowLabels keys (i + 1) n out
+
+tyCloneRowTails tails i n out subst =
+  if i >= n then 0
+  else
+    let t = arrayGet tails i in
+    let tr = tyResolve t in
+    let _ =
+      if tyKind tr == tyVar then
+        let key = strFromInt tr in
+        if mapHas subst key then arrayPush out (mapGet subst key 0)
+        else arrayPush out tr
+      else arrayPush out tr
+    in
+    tyCloneRowTails tails (i + 1) n out subst
+
 tyInstantiate scheme mode =
   let vars = scheme.scVars in
   let subst = mapNew () in
@@ -3030,6 +3475,65 @@ schemeBoxGet box =
 schemeBoxHas box = if arrayLength box > 0 then 1 else 0
 
 anyScheme () = makeScheme (arrayNew ()) (primAny ())
+
+-- ---------------- effect collectors ----------------
+
+makeEffFrame () = { efLabels = mapNew (), efTails = arrayNew () }
+
+effPush () =
+  let f = makeEffFrame () in
+  let top = arrayGet gEffTopBox 0 in
+  let _ = arrayEnsureSet gEffStack top f in
+  let _ = arraySet gEffTopBox 0 (top + 1) in
+  f
+
+effPop () =
+  let top = arrayGet gEffTopBox 0 in
+  if top <= 0 then rFail "internal: effect stack underflow"
+  else arraySet gEffTopBox 0 (top - 1)
+
+effCurrent () =
+  let top = arrayGet gEffTopBox 0 in
+  if top <= 0 then rFail "internal: effect stack empty"
+  else arrayGet gEffStack (top - 1)
+
+effMergeInto outer inner =
+  let keys = mapKeys inner.efLabels in
+  let _ = effMergeLabels keys 0 (arrayLength keys) inner.efLabels outer.efLabels in
+  let _ = effMergeTails inner.efTails 0 (arrayLength inner.efTails) outer.efTails in
+  0
+
+effMergeLabels keys i n src dst =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet dst k (mapGet src k 0) in
+    effMergeLabels keys (i + 1) n src dst
+
+effMergeTails tails i n dst =
+  if i >= n then 0
+  else
+    let t = arrayGet tails i in
+    let _ = if rowArrayHasId dst t == 1 then 0 else arrayPush dst t in
+    effMergeTails tails (i + 1) n dst
+
+effFrameAddRow frame rowId =
+  let f = rowFlatten rowId in
+  let keys = mapKeys f.labels in
+  let _ = effMergeLabels keys 0 (arrayLength keys) f.labels frame.efLabels in
+  let _ = effMergeTails f.tails 0 (arrayLength f.tails) frame.efTails in
+  0
+
+effAddRow rowId = effFrameAddRow (effCurrent ()) rowId
+
+effAddLabel label =
+  let f = effCurrent () in
+  mapSet f.efLabels label 1
+
+effFrameToRow frame =
+  let lm = mapCopy frame.efLabels in
+  let ts = arrayCopy frame.efTails in
+  tyRowId lm ts
 
 -- ---------------- surface type resolution ----------------
 
@@ -3072,14 +3576,46 @@ resolveTyName name varmap =
     let tinfo = lookupTypeInfo name in
     applyTypeInfo tinfo (arrayNew ())
 
+rowVarForName name varmap =
+  if mapHas varmap name then mapGet varmap name 0
+  else
+    let v = tyFreshVar () in
+    let _ = mapSet varmap name v in
+    v
+
+resolveEffRowAst ast varmap =
+  let labels = mapNew () in
+  let tails = arrayNew () in
+  let names = ast.names in
+  let _ = resolveEffRowNames names 0 (arrayLength names) varmap labels tails in
+  let _ = if ast.tail != "" then
+    let tv = rowVarForName ast.tail varmap in
+    if rowArrayHasId tails tv == 1 then 0 else arrayPush tails tv
+  else 0 in
+  tyRowId labels tails
+
+resolveEffRowNames names i n varmap labels tails =
+  if i >= n then 0
+  else
+    let name = arrayGet names i in
+    let _ =
+      if lookupEffectLabel name == 1 then mapSet labels name 1
+      else if isLowerIdent name then
+        let tv = rowVarForName name varmap in
+        if rowArrayHasId tails tv == 1 then 0 else arrayPush tails tv
+      else rFail ("unknown effect '" ++ name ++ "'")
+    in
+    resolveEffRowNames names (i + 1) n varmap labels tails
+
 resolveTyAst ast varmap =
   let k = ast.k in
   if k == stName then resolveTyName ast.name varmap
   else if k == stUnit then primUnit ()
   else if k == stArrow then
     let a = resolveTyAst ast.arg varmap in
+    let row = resolveEffRowAst ast.row varmap in
     let r = resolveTyAst ast.ret varmap in
-    tyMakeFun a r
+    tyMakeFunEff a row r
   else if k == stTuple then
     let items = ast.items in
     let out = arrayNew () in
@@ -3243,6 +3779,7 @@ finishLocalTypeDeclsGo info decls i n =
     let _ =
       if d.k == dData then finishDataDecl info d
       else if d.k == dRecord then finishRecordDecl info d
+      else if d.k == dEffect then finishEffectDecl info d
       else 0
     in
     finishLocalTypeDeclsGo info decls (i + 1) n
@@ -3271,8 +3808,20 @@ tyArrowChain args ret i =
   if i >= arrayLength args then ret
   else tyMakeFun (arrayGet args i) (tyArrowChain args ret (i + 1))
 
+tyArrowChainEff args ret row i =
+  let n = arrayLength args in
+  if i >= n then ret
+  else if i == n - 1 then tyMakeFunEff (arrayGet args i) row ret
+  else tyMakeFun (arrayGet args i) (tyArrowChainEff args ret row (i + 1))
+
 mkScheme args ret =
   tyGeneralize (tyArrowChain args ret 0)
+
+mkEffScheme args ret label =
+  let lm = mapNew () in
+  let _ = mapSet lm label 1 in
+  let row = tyRowId lm (arrayNew ()) in
+  tyGeneralize (tyArrowChainEff args ret row 0)
 
 builtinScheme info =
   let name = info.biName in
@@ -3292,14 +3841,14 @@ buildBuiltinScheme name arity =
   else if name == "strConcat" then mkScheme (arrayOf2 (primString ()) (primString ())) (primString ())
   else if name == "strConcatArray" then mkScheme (arrayOf1 (primArray ())) (primString ())
   else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
-  else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkScheme (arrayOf1 (primString ())) (primUnit ())
-  else if name == "readFile" then mkScheme (arrayOf1 (primString ())) (primString ())
-  else if name == "writeFile" then mkScheme (arrayOf2 (primString ()) (primString ())) (primUnit ())
-  else if name == "fileExists" then mkScheme (arrayOf1 (primString ())) (primBool ())
-  else if name == "system" then mkScheme (arrayOf1 (primString ())) (primInt ())
-  else if name == "exit" then mkScheme (arrayOf1 (primInt ())) (primUnit ())
-  else if name == "argCount" then mkScheme (arrayOf1 (primUnit ())) (primInt ())
-  else if name == "argAt" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkEffScheme (arrayOf1 (primString ())) (primUnit ()) "io"
+  else if name == "readFile" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
+  else if name == "writeFile" then mkEffScheme (arrayOf2 (primString ()) (primString ())) (primUnit ()) "io"
+  else if name == "fileExists" then mkEffScheme (arrayOf1 (primString ())) (primBool ()) "io"
+  else if name == "system" then mkEffScheme (arrayOf1 (primString ())) (primInt ()) "io"
+  else if name == "exit" then mkEffScheme (arrayOf1 (primInt ())) (primUnit ()) "io"
+  else if name == "argCount" then mkEffScheme (arrayOf1 (primUnit ())) (primInt ()) "io"
+  else if name == "argAt" then mkEffScheme (arrayOf1 (primInt ())) (primString ()) "io"
   else if name == "arrayNew" then mkScheme (arrayOf1 (primUnit ())) (primArray ())
   else if name == "arrayPush" then mkScheme (arrayOf2 (primArray ()) (tyFreshVar ())) (primUnit ())
   else if name == "arrayGet" then mkScheme (arrayOf2 (primArray ()) (primInt ())) (primAny ())
@@ -3500,6 +4049,8 @@ inferExpr e env =
   else if k == rTopVal then tyInstantiate (schemeBoxGet e.val.viSchemeBox) 0
   else if k == rConRef then tyInstantiate (schemeBoxGet e.ctor.ciSchemeBox) 0
   else if k == rBuiltin then tyInstantiate (builtinScheme e.info) 0
+  else if k == rOp then rFail ("effect operation '" ++ e.op.opName ++ "' must be applied directly")
+  else if k == rHandle then inferHandle e env
   else if k == rApp then inferApp e env
   else if k == rLam then inferLam e env
   else if k == rLet then inferLet e env
@@ -3529,15 +4080,38 @@ inferInterpGo parts i n env =
     inferInterpGo parts (i + 1) n env
 
 inferApp e env =
-  let fty = inferExpr e.fn env in
-  inferApplyArgs fty e.args 0 (arrayLength e.args) env
+  if e.fn.k == rOp then inferOpApp e env
+  else
+    let fty = inferExpr e.fn env in
+    inferApplyArgs fty e.args 0 (arrayLength e.args) env
 
 inferApplyArgs fty args i n env =
   if i >= n then fty
   else
     let aty = inferExpr (arrayGet args i) env in
-    let ret = tyApplyType fty aty in
-    inferApplyArgs ret args (i + 1) n env
+    let info = tyApplyTypeInfo fty aty in
+    let _ = effAddRow info.row in
+    inferApplyArgs info.ret args (i + 1) n env
+
+inferOpApp e env =
+  let op = e.fn.op in
+  let cty = tyInstantiate (schemeBoxGet op.opSchemeBox) 0 in
+  let parts = tySplitArrows cty in
+  let argTys = parts.args in
+  let n = arrayLength argTys in
+  let _ = if arrayLength e.args != n then
+    rFail ("effect operation '" ++ op.opName ++ "' expects " ++ strFromInt n ++ " args, got " ++ strFromInt (arrayLength e.args))
+  else 0 in
+  let _ = inferOpArgs e.args argTys 0 n env in
+  let _ = effAddLabel op.opEffect in
+  parts.ret
+
+inferOpArgs args argTys i n env =
+  if i >= n then 0
+  else
+    let aty = inferExpr (arrayGet args i) env in
+    let _ = tySubsume aty (arrayGet argTys i) in
+    inferOpArgs args argTys (i + 1) n env
 
 inferLam e env =
   let env2 = mapCopy env in
@@ -3545,8 +4119,11 @@ inferLam e env =
   let n = arrayLength paramIds in
   let tys = arrayNew () in
   let _ = inferLamParams paramIds tys 0 n env2 in
+  let bodyFrame = effPush () in
   let bodyTy = inferExpr e.body env2 in
-  tyArrowChain tys bodyTy 0
+  let _ = effPop () in
+  let row = effFrameToRow bodyFrame in
+  tyArrowChainEff tys bodyTy row 0
 
 inferLamParams ids tys i n env =
   if i >= n then 0
@@ -3566,29 +4143,152 @@ inferLet e env =
 inferIf e env =
   let cty = inferExpr e.cond env in
   let _ = tyUnify cty (primBool ()) in
+  let outer = effCurrent () in
+  let tf = effPush () in
   let tty = inferExpr e.thenE env in
+  let _ = effPop () in
+  let _ = effMergeInto outer tf in
+  let ef = effPush () in
   let ety = inferExpr e.elseE env in
+  let _ = effPop () in
+  let _ = effMergeInto outer ef in
   let _ = tyUnify tty ety in
   tty
+
+inferHandle e env =
+  let compF = effPush () in
+  let compTy = inferExpr e.compLam.body env in
+  let _ = effPop () in
+  let compRow = effFrameToRow compF in
+  let outer = effCurrent () in
+  let retLam = e.retLam in
+  let retPid = arrayGet retLam.paramIds 0 in
+  let envRet = mapCopy env in
+  let _ = mapSet envRet (strFromInt retPid) compTy in
+  let retF = effPush () in
+  let bTy = inferExpr retLam.body envRet in
+  let _ = effPop () in
+  let _ = effMergeInto outer retF in
+  let seenOps = mapNew () in
+  let effects = arrayNew () in
+  let clauses = e.clauses in
+  let _ = inferHandleClauses clauses 0 (arrayLength clauses) env bTy seenOps effects outer in
+  let _ = checkHandledEffectsComplete effects seenOps 0 (arrayLength effects) in
+  let handled = mapNew () in
+  let _ = markHandledEffects effects 0 (arrayLength effects) handled in
+  let residual = rowRemoveLabels compRow handled in
+  let _ = effAddRow residual in
+  bTy
+
+inferHandleClauses clauses i n env bTy seenOps effects outer =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let op = cl.hcOp in
+    let cty = tyInstantiate (schemeBoxGet op.opSchemeBox) 0 in
+    let parts = tySplitArrows cty in
+    let argTys = parts.args in
+    let nargs = arrayLength argTys in
+    let lam = cl.hcLambda in
+    let pids = lam.paramIds in
+    let env2 = mapCopy env in
+    let _ = bindHandleArgs pids argTys 0 nargs env2 in
+    let expectedTy =
+      if cl.hcKind == hkFun then parts.ret
+      else if cl.hcKind == hkCtl || cl.hcKind == hkLinearCtl then
+        let kPid = arrayGet pids nargs in
+        let kTy = tyMakeFunEff parts.ret (tyEmptyRowId ()) bTy in
+        let _ = mapSet env2 (strFromInt kPid) kTy in
+        bTy
+      else bTy
+    in
+    let cf = effPush () in
+    let bodyTy = inferExpr lam.body env2 in
+    let _ = effPop () in
+    let _ = effMergeInto outer cf in
+    let _ = tySubsume bodyTy expectedTy in
+    let _ = mapSet seenOps op.opName 1 in
+    let _ = addEffectInfo effects op.opEffectInfo in
+    inferHandleClauses clauses (i + 1) n env bTy seenOps effects outer
+
+bindHandleArgs pids argTys i n env =
+  if i >= n then 0
+  else
+    let pid = arrayGet pids i in
+    let _ = mapSet env (strFromInt pid) (arrayGet argTys i) in
+    bindHandleArgs pids argTys (i + 1) n env
+
+addEffectInfo effects ef =
+  if effectInfoIn effects ef == 1 then 0
+  else arrayPush effects ef
+
+effectInfoIn effects ef =
+  effectInfoInGo effects ef 0 (arrayLength effects)
+
+effectInfoInGo effects ef i n =
+  if i >= n then 0
+  else if (arrayGet effects i).efName == ef.efName then 1
+  else effectInfoInGo effects ef (i + 1) n
+
+checkHandledEffectsComplete effects seenOps i n =
+  if i >= n then 0
+  else
+    let ef = arrayGet effects i in
+    let ops = ef.efOps in
+    let _ = checkHandledEffectOps ef seenOps ops 0 (arrayLength ops) in
+    checkHandledEffectsComplete effects seenOps (i + 1) n
+
+checkHandledEffectOps ef seenOps ops i n =
+  if i >= n then 0
+  else
+    let op = arrayGet ops i in
+    let _ = if mapHas seenOps op.opName then 0 else
+      rFail ("handler for effect '" ++ ef.efName ++ "' is missing operation '" ++ op.opName ++ "'")
+    in
+    checkHandledEffectOps ef seenOps ops (i + 1) n
+
+markHandledEffects effects i n out =
+  if i >= n then 0
+  else
+    let _ = mapSet out (arrayGet effects i).efLabel 1 in
+    markHandledEffects effects (i + 1) n out
+
+rowRemoveLabels rowId removed =
+  let f = rowFlatten rowId in
+  let keys = mapKeys f.labels in
+  let out = mapNew () in
+  let _ = rowCopyLabelsExcept keys 0 (arrayLength keys) f.labels removed out in
+  tyRowId out (arrayCopy f.tails)
+
+rowCopyLabelsExcept keys i n src removed out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = if mapHas removed k then 0 else mapSet out k 1 in
+    rowCopyLabelsExcept keys (i + 1) n src removed out
 
 inferCase e env =
   let scrutTy = inferExpr e.scrut env in
   let result = tyFreshVar () in
   let alts = e.alts in
   let n = arrayLength alts in
-  let _ = inferCaseAlts alts scrutTy result 0 n env in
+  let outer = effCurrent () in
+  let _ = inferCaseAlts alts scrutTy result 0 n env outer in
   let _ = checkCaseExhaustive alts scrutTy in
   result
 
-inferCaseAlts alts scrutTy result i n env =
+inferCaseAlts alts scrutTy result i n env outer =
   if i >= n then 0
   else
     let alt = arrayGet alts i in
     let env2 = mapCopy env in
     let _ = inferPat alt.rpat scrutTy env2 in
+    let bf = effPush () in
     let bt = inferExpr alt.rbody env2 in
+    let _ = effPop () in
+    let _ = effMergeInto outer bf in
     let _ = tyUnify result bt in
-    inferCaseAlts alts scrutTy result (i + 1) n env
+    inferCaseAlts alts scrutTy result (i + 1) n env outer
 
 inferRecord e env =
   let fields = e.fields in
@@ -3955,48 +4655,52 @@ checkModuleBodies info names sigs i n =
       if mapHas sigs name then
         let wrapper = mapGet info.miLocalVal name 0 in
         if wrapper.vk == 1 then checkFuncDef name wrapper.vobj
-        else checkValDef wrapper.vobj
+        else checkValDef name wrapper.vobj
       else 0
     in
     checkModuleBodies info names sigs (i + 1) n
 
-checkValDef vi =
+checkValDef name vi =
   let expected = tyInstantiate (schemeBoxGet vi.viSchemeBox) 1 in
+  let f = effPush () in
   let actual = inferExpr (arrayGet vi.viExprBox 0) (mapNew ()) in
-  tyUnify actual expected
+  let _ = effPop () in
+  let row = effFrameToRow f in
+  let _ = if rowSubsume row (tyEmptyRowId ()) == 1 then 0 else rFail ("type error: top-level value '" ++ name ++ "' has effects") in
+  tySubsume actual expected
 
 checkFuncDef name fi =
   let expected = tyInstantiate (schemeBoxGet fi.fiSchemeBox) 1 in
   let cls = fi.fiClauses in
   let n = arrayLength cls in
-  let _ = checkFuncClauses cls expected 0 n in
   let paramTys = tyArrowArgs expected fi.fiArity in
+  let _ = checkFuncClauses cls expected paramTys 0 n in
   checkFunctionExhaustive name cls paramTys
 
-checkFuncClauses cls expected i n =
+checkFuncClauses cls expected paramTys i n =
   if i >= n then 0
   else
     let clause = arrayGet cls i in
-    let fnTy = inferFuncClause clause in
-    let _ = tyUnify fnTy expected in
-    checkFuncClauses cls expected (i + 1) n
+    let fnTy = checkFuncClause clause paramTys in
+    let _ = tySubsume fnTy expected in
+    checkFuncClauses cls expected paramTys (i + 1) n
 
-inferFuncClause clause =
+checkFuncClause clause paramTys =
   let env = mapNew () in
   let rpats = clause.rcPats in
   let n = arrayLength rpats in
-  let argTys = arrayNew () in
-  let _ = inferClausePats rpats argTys 0 n env in
+  let _ = checkClausePats rpats paramTys 0 n env in
+  let bodyFrame = effPush () in
   let bodyTy = inferExpr clause.rcBody env in
-  tyArrowChain argTys bodyTy 0
+  let _ = effPop () in
+  let row = effFrameToRow bodyFrame in
+  tyArrowChainEff paramTys bodyTy row 0
 
-inferClausePats rpats argTys i n env =
+checkClausePats rpats argTys i n env =
   if i >= n then 0
   else
-    let t = tyFreshVar () in
-    let _ = arrayPush argTys t in
-    let _ = inferPat (arrayGet rpats i) t env in
-    inferClausePats rpats argTys (i + 1) n env
+    let _ = inferPat (arrayGet rpats i) (arrayGet argTys i) env in
+    checkClausePats rpats argTys (i + 1) n env
 
 typeCheckModule ast info =
   let sigs = mapNew () in
@@ -4025,7 +4729,7 @@ makeTemplateBox () =
   a
 
 makeModuleInfo name path =
-  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew () }
+  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
 
 pushClauseDecl clausesMap clauseNames decl =
   if mapHas clausesMap decl.name then
@@ -4120,6 +4824,45 @@ resolveRecordDeclFields tinfo fields i n =
     let _ = arrayPush tinfo.tiFields (arrayGet fields i).fname in
     resolveRecordDeclFields tinfo fields (i + 1) n
 
+declareEffectDecl info decl =
+  let ef = { efName = decl.name, efLabel = decl.name, efOps = arrayNew () } in
+  let ops = decl.ops in
+  let _ = declareEffectOps ef info ops 0 (arrayLength ops) in
+  let _ = mapSet info.miLocalEff decl.name ef in
+  let _ = mapSet (rScopeEff ()) decl.name ef in
+  0
+
+declareEffectOps ef info ops i n =
+  if i >= n then 0
+  else
+    let od = arrayGet ops i in
+    let _ = if mapHas info.miLocalOp od.oname then rFail ("duplicate effect operation '" ++ od.oname ++ "'") else 0 in
+    let opId = arrayLength gOps in
+    let op = { opId = opId, opName = od.oname, opEffect = declEffectName ef, opKind = od.okind, opArity = od.oarity, opEffectInfo = ef, opSchemeBox = arrayNew () } in
+    let _ = arrayPush gOps op in
+    let _ = mapSet info.miLocalOp od.oname op in
+    let _ = mapSet (rScopeOps ()) od.oname op in
+    let _ = arrayPush ef.efOps op in
+    declareEffectOps ef info ops (i + 1) n
+
+declEffectName ef = ef.efName
+
+finishEffectDecl info decl =
+  let ops = decl.ops in
+  let _ = finishEffectOps info ops 0 (arrayLength ops) in
+  0
+
+finishEffectOps info ops i n =
+  if i >= n then 0
+  else
+    let od = arrayGet ops i in
+    let op = mapGet info.miLocalOp od.oname 0 in
+    let varmap = mapNew () in
+    let ty = resolveTyAst od.ostype varmap in
+    let sc = tyGeneralize ty in
+    let _ = schemeBoxSet op.opSchemeBox sc in
+    finishEffectOps info ops (i + 1) n
+
 sigExportMark sigExport name flag =
   if mapHas sigExport name then
     if flag == 1 then mapSet sigExport name 1 else 0
@@ -4200,6 +4943,7 @@ collectLocalDecls decls i n info clausesMap clauseNames sigExport =
     let _ =
       if d.k == dData then resolveDataDecl info d
       else if d.k == dRecord then resolveRecordDecl info d
+      else if d.k == dEffect then declareEffectDecl info d
       else if d.k == dSig then sigExportMark sigExport d.name d.exportFlag
       else if d.k == dClause then pushClauseDecl clausesMap clauseNames d
       else 0
@@ -4290,6 +5034,30 @@ resolveFuncClauses fi cls i n =
 -- gProgMeta slots: 0 mainKind(1 fn,2 val), 1 mainEntity, 2 True id, 3 False id, 4 Unit id
 gProgMeta = arrayNew ()
 
+checkMainRowLabels keys i n =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = if k == "io" then 0 else fail ("unhandled effect at main: " ++ k) in
+    checkMainRowLabels keys (i + 1) n
+
+checkMainProgramEffects w =
+  if w.vk == 1 then
+    let fi = w.vobj in
+    if schemeBoxHas fi.fiSchemeBox == 1 then
+      let sc = schemeBoxGet fi.fiSchemeBox in
+      let ty = tyResolve sc.scType in
+      if tyKind ty == tyAny then 0
+      else if tyKind ty == tyFun then
+        let row = arrayGet (tyNode ty) 3 in
+        let f = rowFlatten row in
+        let keys = mapKeys f.labels in
+        let _ = checkMainRowLabels keys 0 (arrayLength keys) in
+        if arrayLength f.tails > 0 then fail "main has unresolved effect row" else 0
+      else 0
+    else 0
+  else 0
+
 finalizeProgram () =
   let entryInfo =
     if mapHas gModulesInfo (entryModuleName ()) then mapGet gModulesInfo (entryModuleName ()) 0
@@ -4297,6 +5065,7 @@ finalizeProgram () =
   in
   let _ = if mapHas entryInfo.miLocalVal "main" then 0 else fail "entry module has no 'main'" in
   let w = mapGet entryInfo.miLocalVal "main" 0 in
+  let _ = checkMainProgramEffects w in
   let _ =
     if w.vk == 1 then
       let fi = w.vobj in
@@ -4480,7 +5249,18 @@ fvWalk e bound free =
     fvWalk e.rhs bound free
   else if e.k == rUnOp then
     fvWalk e.operand bound free
+  else if e.k == rHandle then
+    let _ = fvWalk e.compLam bound free in
+    let _ = fvWalk e.retLam bound free in
+    fvWalkHandleClauses e.clauses bound free 0 (arrayLength e.clauses)
   else 0
+
+fvWalkHandleClauses clauses bound free i n =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let _ = fvWalk cl.hcLambda bound free in
+    fvWalkHandleClauses clauses bound free (i + 1) n
 
 fvWalkInterp parts bound free i n =
   if i >= n then 0
@@ -4564,6 +5344,10 @@ collectExpr e =
       collectOverCaseAlts e.alts 0 (arrayLength e.alts)
     else if e.k == rLam then
       collectExpr e.body
+    else if e.k == rHandle then
+      let _ = collectExpr e.compLam in
+      let _ = collectExpr e.retLam in
+      collectHandleClauses e.clauses 0 (arrayLength e.clauses)
     else if e.k == rRecord then
       collectOverFieldVals e.fields 0 (arrayLength e.fields)
     else if e.k == rRecordUpdate then
@@ -4578,6 +5362,12 @@ collectExpr e =
     else 0
   in
   0
+
+collectHandleClauses clauses i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet clauses i).hcLambda in
+    collectHandleClauses clauses (i + 1) n
 
 collectExprsInterp parts i n =
   if i >= n then 0
@@ -4789,6 +5579,9 @@ emitExpr e =
     else "rt_closure(fn_ctor_" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", 0, NULL)"
   else if e.k == rBuiltin then
     fail ("builtin '" ++ e.info.biName ++ "' must be applied directly")
+  else if e.k == rOp then
+    fail ("effect operation '" ++ e.op.opName ++ "' must be applied directly")
+  else if e.k == rHandle then emitHandle e
   else if e.k == rApp then emitApp e
   else if e.k == rLet then
     let rhs = emitExpr e.rhs in
@@ -4816,6 +5609,43 @@ emitExpr e =
   else if e.k == rArg then "args[" ++ strFromInt e.idx ++ "]"
   else fail ("internal: unknown resolved expression " ++ strFromInt e.k)
 
+emitOpCall op args =
+  let et = emitArgsTemps args in
+  let argc = arrayLength et.names in
+  let arr = if argc == 0 then "NULL" else "(Val[]){" ++ joinComma et.names ++ "}" in
+  "({\n" ++ et.decls ++ "rt_perform(" ++ strFromInt op.opId ++ ", " ++ strFromInt argc ++ ", " ++ arr ++ ");\n})"
+
+emitHandle e =
+  let out = arrayNew () in
+  let _ = arrayPush out "({\n" in
+  let compT = freshTmp () in
+  let _ = arrayPush out ("Val " ++ compT ++ " = " ++ emitExpr e.compLam ++ ";\n") in
+  let retT = freshTmp () in
+  let _ = arrayPush out ("Val " ++ retT ++ " = " ++ emitExpr e.retLam ++ ";\n") in
+  let clauses = e.clauses in
+  let n = arrayLength clauses in
+  let ids = arrayNew () in
+  let kinds = arrayNew () in
+  let cls = arrayNew () in
+  let _ = emitHandleClauseParts clauses 0 n out ids kinds cls in
+  let idsC = if n == 0 then "NULL" else "(uint32_t[]){" ++ joinComma ids ++ "}" in
+  let kindsC = if n == 0 then "NULL" else "(int[]){" ++ joinComma kinds ++ "}" in
+  let clsC = if n == 0 then "NULL" else "(Val[]){" ++ joinComma cls ++ "}" in
+  let _ = arrayPush out ("rt_handle_run(" ++ compT ++ ", " ++ retT ++ ", " ++ strFromInt n ++ ", " ++ idsC ++ ", " ++ kindsC ++ ", " ++ clsC ++ ");\n") in
+  let _ = arrayPush out "})" in
+  cat out
+
+emitHandleClauseParts clauses i n out ids kinds cls =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let t = freshTmp () in
+    let _ = arrayPush out ("Val " ++ t ++ " = " ++ emitExpr cl.hcLambda ++ ";\n") in
+    let _ = arrayPush ids (strFromInt cl.hcOp.opId) in
+    let _ = arrayPush kinds (strFromInt cl.hcKind) in
+    let _ = arrayPush cls t in
+    emitHandleClauseParts clauses (i + 1) n out ids kinds cls
+
 emitInterp parts =
   let names = arrayNew () in
   let decls = arrayNew () in
@@ -4842,6 +5672,7 @@ emitApp e =
   let fn = e.fn in
   let args = e.args in
   if fn.k == rBuiltin then emitBuiltinCall fn.info args
+  else if fn.k == rOp then emitOpCall fn.op args
   else if fn.k == rConRef && arrayLength args == fn.ctor.ciArity then emitCallCtor fn.ctor args
   else if fn.k == rTopFn && arrayLength args == fn.fn.fiArity then emitCallTopFn fn.fn args
   else emitGenericCall fn args

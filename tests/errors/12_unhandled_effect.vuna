@@ -1,0 +1,5 @@
+effect ask
+  ctl ask : Int -> Int
+
+main : () ->{io} ()
+main () = println (strFromInt (ask 1))

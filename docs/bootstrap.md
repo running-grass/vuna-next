@@ -1,26 +1,26 @@
-# Bootstrap 子集与自举编译器（B1 / B2）
+# Bootstrap 子集与自举编译器（B1 / B2 / B3）
 
 本仓库是 vuna-next 的实验仓库：前端语法沿用 vuna 当前写法，最终目标是
 Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无 tracing GC。
 
-**B1 已完成自举，B2 已完成基础类型检查**：`bootstrap/apps/Main.vuna` 是用
-Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 / 名字解析 / 类型检查 /
-C 代码生成 / CLI），能编译 Bootstrap 子集并能编译自身。B0 曾用 Python 写一次性
-stage0 引导编译器；B1 自举完成后 stage0 已从仓库删除（git 历史保留），当前唯一
-编译器实现是 `bootstrap/apps/Main.vuna`。
+**B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统**：
+`bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
+模块加载 / 名字解析 / 类型检查（含效应行）/ C 代码生成 / CLI），能编译 Bootstrap
+子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
+已从仓库删除（git 历史保留），当前唯一编译器实现是 `bootstrap/apps/Main.vuna`。
 
 **不使用 `bootstrap.lock`**：自举锚点是提交在 git 的生成 C
 `seed/c/vuna-seed.c`；每轮迭代用当前 seed 编译器把源码重新生成 C 更新
 `seed/c/`，再由 `cc` 编译得到 seed 二进制。自举固定点在**生成的 C** 上
 （seed1 → seed2 生成 C 逐字节一致），验证见脚本 `scripts/check-selfhost.sh`。
-当前 B1/B2 编译器尚未实现效应行检查、完整 QTT、依赖类型、效应 handler 与内存
-管理；这些按路线图（B3–B6）在 vuna-next 里逐步实现。
+当前 B1/B2/B3 编译器尚未实现完整 QTT、依赖类型、线性效应流静态检查与内存管理；
+这些按路线图（B4–B6）在 vuna-next 里逐步实现。
 
 ## 目录
 
 ```text
-bootstrap/apps/Main.vuna  自举编译器（Bootstrap 子集；词法/语法/解析/类型检查/代码生成/CLI）
-runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
+bootstrap/apps/Main.vuna  自举编译器（Bootstrap 子集；词法/语法/解析/类型与效应检查/代码生成/CLI）
+runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（无 GC；含 B3 handler/续延运行时）
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result 等）
 examples/                 hello 等示例
 tests/                    测试用例与 tests/run.py（默认构建 seed 并测试）
@@ -37,8 +37,8 @@ scripts/                  build-seed.sh / update-seed.sh / check-selfhost.sh
  → parser（表面语法 + 类型签名 AST）
  → loader（路径推导模块名，lib/ 与 apps/ 根，import 图）
  → resolve（名字解析 / import 与 export / 模式与构造子检查 / IR）
- → typecheck（B2：类型 AST / ADT / 记录 / 泛型 / 穷尽匹配检查）
- → codegen（IR → 单份 C 文件）
+ → typecheck（B2：ADT / 记录 / 泛型 / 穷尽匹配；B3：效应行 / 声明 / handler）
+ → codegen（IR → 单份 C 文件；效应操作 / handle → 运行时调用）
  → cc + runtime/vn_rt.c → 原生可执行文件
 ```
 
@@ -71,9 +71,11 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
 - `record R where`：缩进块逐行字段 `field : Type`。记录值在 B0 是结构化表示。
 - 函数子句：`f pat1 pat2 = expr`，同名多子句按顺序模式匹配，arity 必须一致；
   无参数子句 `x = expr` 是顶层值（惰性 thunk，首次引用求值并缓存）。
-- 类型签名：`name : Type`，与子句分开；B2 会解析类型签名并检查带签名的定义。
+- 类型签名：`name : Type`，与子句分开；B2 检查签名与类型，B3 同时检查效应行。
 - `axiom name : Type` 仅作为类型声明占位被解析，不产生运行时实体。
-- 不支持：`class` / `instance` / `effect` / `handler` / `deriving` 等（明确报错）。
+- `effect name`：缩进块声明效应操作，语法见下文“B3 效应系统”。
+- 不支持：`class` / `instance` / `deriving` / 一等 `handler` 值 / `effect` 参数等
+  （部分明确报错）。
 
 ## 布局与表达式
 
@@ -92,6 +94,8 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
     < `* / %`；一元 `-`。`==` / `!=` 是结构相等（Int / String / data /
     tuple / record）；有序比较支持 Int 与 String；`++` 是字符串拼接。
   - `if cond then a else b`；`case e of` 缩进分支 `pat => expr`。
+  - `handle comp` 后接缩进 handler 子句（B3，见下文）。效应操作按名字直接调用
+    （如 `ask 1` / `get ()`），不提供 `perform` / `do` 语法。
   - `let`：块式 `let` 换行缩进绑定 `x = e`、局部函数 `f x = e`
     （非递归，等价于 lambda 值）以及模式绑定 `(a, b) = e`，最后 `in expr`；
     也支持行内 `let x = e in body`。绑定顺序求值。
@@ -106,12 +110,12 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
     列表 `[]` / `[p1, p2]` / `p1 :: p2`、记录 `{ x = p, y }`、开记录
     `{ x = p, .. }`、as-pattern `name@pat`、Unit `()`。
   - 同一条子句/分支内重复绑定变量报错；构造子参数个数不匹配报错。
-- 类型语法（B2）：基础类型名、应用 `List a` / `Either a b`、元组 `(a, b)`、
+- 类型语法（B2/B3）：基础类型名、应用 `List a` / `Either a b`、元组 `(a, b)`、
   记录 `{ x : T }`、`()`、箭头 `A -> B`、隐式箭头 `{a : Type} -> B`、
   显式 binder `(x : A) -> B`、多重量 binder `(0 x : A) ->` / `(1 x : A) ->`、
-  效应箭头 `A ->{row} B` 都能解析。B2 中隐式 binder 类型被擦除、显式 binder
-  按 `A -> B` 处理、效应行与多重量只解析不检查（留给 B3/B4）；`[…]` 行类型
-  当前解析为动态占位。
+  效应箭头 `A ->{row} B`。隐式 binder 类型被擦除、显式 binder 按 `A -> B` 处理，
+  多重量仍只解析不检查（留给 B4）；效应行类型在 B3 解析并检查（`[…]` 行类型
+  仍为动态占位）。
 - 注：B1/B2 不支持在括号内使用布局块（例如 `println (case ... of ...)`）；
   把 `case` / 多行 `if` 绑定到 `let` 再使用即可。
 
@@ -143,8 +147,96 @@ B2 在自举编译器内部实现了一个面向当前子集的静态类型检�
   编译器自身无法通过）；`arrayGet` / `mapGet` 等动态原语也返回/接受 `Any`。
   带签名的定义中若调用未签名定义则得到 `Any`。B6 用 typed data 重写编译器源码
   后逐步去掉这条边界。
-- **尚未检查**：效应行（`->{r}` 目前按纯函数箭头检查）、多重量、依赖类型、
-  终止性/覆盖以外的模式约束、类型参数擦除等留给 B3–B5。
+- **B2 阶段的边界**：B2 当时尚不检查效应行与多重量（效应行已在 B3 补上；多重量、
+  依赖类型、终止性/覆盖以外的模式约束、类型参数擦除等留给 B4–B5）。
+
+## B3 效应系统
+
+B3 实现了 Koka 式的效应行多态、`effect` 声明、handler 与一次性续延运行时。
+
+### 效应行语法
+
+- 箭头行：`A ->{e1, e2} B`、纯箭头 `A -> B`（等价于 `{}`）、
+  `A ->{io} B`、`A ->{ask | r} B`、`A ->{r} B`。
+- 效应名必须是已声明的 `effect` 名或内置 `io`；未声明的全小写名字当作行变量
+  （例如 `r`）；`| r` 显式写行尾变量。行变量会进入 scheme 量化，使用点以
+  fresh 柔性变量实例化，带签名定义体内以 rigid 变量检查。
+- 效应行按“标签集合 + 行变量集合”表示；子类型关系为 `actual ⊆ expected`
+  （纯函数可用于期望任意效应的位置），柔性尾变量可吸收剩余标签/变量；handler
+  从被处理计算的效果行中删除所处理 effect 的标签，剩余行与 handler 子句体效应
+  合并到外层。
+- 内置 IO 原语（`print` / `println` / `eprint` / `eprintln`、`readFile` /
+  `writeFile` / `fileExists`、`system`、`exit`、`argCount` / `argAt`）的类型带
+  `{io}`；字符串、数组、Map、`firstOf`/`secondOf` 等保持纯。入口 `main` 的签名
+  效应行只允许空行或 `io`（未在入口处理的非 io 效应编译期报错）。
+
+### `effect` 声明
+
+```vuna
+effect ask
+  ctl ask : Int -> Int
+
+effect state
+  fun get : () -> Int
+  linear ctl put : Int -> Unit
+```
+
+- effect 名必须全小写；操作支持 `fun`、`ctl`、`linear ctl`、`final ctl`。
+- 操作签名是柯里化函数类型 `arg1 -> ... -> result`；操作名进入值作用域，直接
+  按饱和应用调用（如 `ask 1`、`get ()`），调用点把所属 effect 标签加入当前效应行。
+- 操作类型与普通声明一样可引用当前模块的 ADT / 记录类型；`fun` / `ctl` / 等
+  kind 会与 handler 子句交叉检查。
+
+### `handle` handler 与一次性续延
+
+Bootstrap 子集用缩进块代替真实 vuna 的 `{ ... }`：
+
+```vuna
+runAsk : (() ->{ask} Int) -> Int
+runAsk comp = handle (comp ())
+  return x -> x + 1
+  ctl ask n k -> k (n + 42)
+
+runGet : (() ->{getter} Int) -> Int
+runGet comp = handle (comp ())
+  return x -> x
+  fun get -> 7
+```
+
+- `return` 子句可选，最先出现且最多一次，把被处理计算的答案转换为 handler 答案；
+  省略时等价于恒等。
+- `fun op pats... -> body`：子句体求值为操作结果，然后自动恢复一次续延。
+- `ctl op pats... k -> body`：显式绑定一次性续延 `k : opResult -> answer`；子句可以
+  调用 `k` 恢复、直接返回结果（丢弃续延/abort），重复调用 `k` 会在运行时 panic
+  `one-shot continuation resumed more than once`。
+- `linear ctl` 当前按 `ctl` 同样解析/运行时处理（线性使用的静态检查留给 B4）；
+  `final ctl` 子句不带续延参数，直接返回 handler 答案（abort）。
+- 当操作签名只有一个 `()` 参数时，handler 子句可省略该 Unit 参数（如
+  `fun get -> 7`）；其他参数模式目前限定为变量、`_` 或 `()`。
+- 一个 handler 必须覆盖其处理 effect 的所有操作（缺少报错），操作 kind 与声明不一致
+  会报错。`handle` 被处理的表达式是动作体，其效果行去掉被处理 effect 标签后与
+  handler 子句/return 子句的效应合并。
+
+### 运行时模型（B3 handler）
+
+- 每个 `handle` 在堆上创建 `HandlerFrame`，用 `ucontext` 为被处理计算分配独立
+  C 栈（当前 1 MiB）；操作调用 `rt_perform` 查找当前活动 handler 链上最近的
+  匹配帧并切换到 handler 调度上下文。
+- 续延 `k` 是一个闭包，封装 `ContObj`（保存被挂起的 `ucontext`）；一次性标志
+  防止重复恢复。被处理计算正常/恢复运行完成时，调度循环执行 `return` 子句；
+  嵌套 handler 通过父链与挂起栈链传播未匹配的操作。
+- 仍未实现 GC / 栈回收：abort 丢弃的续延与 handler 栈按现有“无 GC”策略暂时泄漏，
+  留待 B5 Perceus RC / QTT 处理。
+
+### B3 当前边界
+
+- 不支持 effect 参数（声明 header 中的参数暂被忽略）、跨模块 effect 导出/导入、
+  一等 `handler` 值、`with`、`do`/`perform`、效应行中的参数化标签（如 `state Int`
+  只按标签名处理）以及 `handle` 的 `{ ... }` 花括号语法。
+- `linear ctl` 的线性使用约束与 `final ctl` 更细的静态限制尚未实现；目前只有
+  handler 子句 kind 匹配、效应覆盖与运行时一次性检查。
+- 与 B2 相同：未标注签名的顶层定义不检查类型/效应（当前自举编译器源码仍走该
+  gradual 边界）。
 
 ## 内置原语（builtins）
 
@@ -185,7 +277,8 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 | `firstOf` / `secondOf` | `(a, b)` | `a` / `b` | 元组投影 |
 
 `Array` / `Map` 是 B0 为写编译器提供的可变原语，按线性/不共享的纪律使用；
-后续由 vuna-next 的 QTT / Perceus RC 与标准容器替换。
+后续由 vuna-next 的 QTT / Perceus RC 与标准容器替换。B3 起 IO 原语（print 系列、
+文件、system/exit、argv）带 `io` 效应，其余原语纯；详见“B3 效应系统”。
 
 ## 运行时模型（B0）
 
@@ -220,12 +313,14 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
 `build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`。
 
-## B2 已知边界
+## B3 已知边界
 
-- 类型检查是渐进的：只有带类型签名的顶层定义会检查体，未签名顶层定义走动态
-  `Any`；尚未检查效应行与多重量；不擦除类型参数（仅构造子隐式 binder 不计 arity）。
-- 不支持效应声明 / handler / `Region` 运行时语义、依赖模式匹配、依赖记录字段、
-  命名参数构造子等；穷尽检查不含默认不可达/冗余分支警告。
+- 类型/效应检查是渐进的：只有带类型签名的顶层定义会检查体，未签名顶层定义走动态
+  `Any`；尚未检查多重量；不擦除类型参数（仅构造子隐式 binder 不计 arity）。
+- 效应系统边界见“B3 当前边界”：无 effect 参数、无跨模块 effect 导出/导入、无
+  一等 handler、无花括号 handle 语法；`linear ctl` 线性使用静态检查留给 B4。
+- 不支持 `Region` 运行时语义、依赖模式匹配、依赖记录字段、命名参数构造子等；
+  穷尽检查不含默认不可达/冗余分支警告。
 - 布局限制：括号内不支持缩进块；应用不跨行；构造子多参数模式在子句参数表里
   需要括号。
 - 无自定义运算符/中缀反引号；无 `deriving` / class / instance；无命名字段构造子
@@ -237,7 +332,7 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 |---|---|
 | B1（已完成，stage0 已删除） | 用 Bootstrap 子集重写编译器（`bootstrap/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/vuna-seed.c` |
 | B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `tests/errors/` |
-| B3（下一步） | Koka 式效应系统：行多态、效应声明、handler、一次性续延 |
-| B4 | Idris2 式 QTT + 依赖类型：多重量、Pi、归纳族、擦除、覆盖/终止检查 |
+| B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
+| B4（下一步） | Idris2 式 QTT + 依赖类型：多重量、Pi、归纳族、擦除、覆盖/终止检查 |
 | B5 | 无 GC 内存：QTT 线性所有权 + Perceus RC |
 | B6 | 用 vuna-next 新特性重写编译器源码、切换锚点、补全前端语法与标准库 |

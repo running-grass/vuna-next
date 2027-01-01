@@ -7,5 +7,5 @@ describe : Color -> String
 describe Red = "red"
 describe Green = "green"
 
-main : () -> ()
+main : () ->{io} ()
 main () = println (describe Red)

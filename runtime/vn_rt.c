@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 
 /* ------------------------------------------------------------------ */
 /* Basic helpers                                                      */
@@ -817,4 +818,196 @@ Val rt_map_keys(Val mval) {
         }
     }
     return arr;
+}
+
+/* ------------------------------------------------------------------ */
+/* Effect handlers and one-shot continuations (B3)                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct HandlerFrame HandlerFrame;
+
+typedef struct ContObj {
+    ucontext_t ctx;
+    HandlerFrame *h;
+    HandlerFrame *savedTop;
+    Val value;
+    int used;
+} ContObj;
+
+struct HandlerFrame {
+    HandlerFrame *parent;
+    Val comp;
+    Val ret;
+    uint32_t nops;
+    uint32_t *opIds;
+    int *opKinds;
+    Val *clauses;
+    ucontext_t compCtx;
+    ucontext_t schedCtx;
+    char *stack;
+    int done;
+    int dead;
+    Val finalVal;
+    uint32_t pendingOpId;
+    uint32_t pendingArgc;
+    Val *pendingArgs;
+    ContObj *pendingCont;
+};
+
+static HandlerFrame *gActiveTop = NULL;
+static HandlerFrame *gNewHandler = NULL;
+
+static int handlerHasOp(HandlerFrame *h, uint32_t opId) {
+    for (uint32_t i = 0; i < h->nops; i++) {
+        if (h->opIds[i] == opId) return 1;
+    }
+    return 0;
+}
+
+static Val rt_cont_resume(ContObj *cont, Val val);
+static Val rt_dispatch_op(HandlerFrame *h);
+
+static Val rt_cont_apply_fn(Val *env, Val *args) {
+    ContObj *c = (ContObj *)(uintptr_t)env[0];
+    Val v = (args != NULL) ? args[0] : 0;
+    return rt_cont_resume(c, v);
+}
+
+static Val rt_make_cont_closure(ContObj *cont) {
+    Val env[1];
+    env[0] = (Val)(uintptr_t)cont;
+    return rt_closure(rt_cont_apply_fn, 1, 1, env);
+}
+
+static void rt_comp_entry(void) {
+    HandlerFrame *h = gNewHandler;
+    HandlerFrame *prev = h->parent;
+    gActiveTop = h;
+    Val v = rt_apply(h->comp, 0, NULL);
+    h->finalVal = v;
+    h->done = 1;
+    gActiveTop = prev;
+    if (swapcontext(&h->compCtx, &h->schedCtx) != 0) {
+        rt_panic("effect continuation switch failed");
+    }
+    rt_panic("resumed completed effect computation");
+}
+
+static Val rt_dispatch_op(HandlerFrame *h) {
+    uint32_t opId = h->pendingOpId;
+    uint32_t argc = h->pendingArgc;
+    Val *argv = h->pendingArgs;
+    ContObj *cont = h->pendingCont;
+    uint32_t idx = h->nops;
+    for (uint32_t i = 0; i < h->nops; i++) {
+        if (h->opIds[i] == opId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == h->nops) rt_panic("unhandled effect operation");
+    Val clause = h->clauses[idx];
+    int kind = h->opKinds[idx];
+    h->pendingOpId = 0;
+    h->pendingArgc = 0;
+    h->pendingArgs = NULL;
+    h->pendingCont = NULL;
+    gActiveTop = h->parent;
+    if (kind == 0) {
+        /* fun: run clause body for the operation result, then resume once */
+        Val opResult = rt_apply(clause, argc, argv);
+        return rt_cont_resume(cont, opResult);
+    } else if (kind == 1 || kind == 2) {
+        /* ctl / linear ctl: pass continuation as the last argument */
+        Val contVal = rt_make_cont_closure(cont);
+        Val *cargs = (Val *)xmalloc((size_t)(argc + 1) * sizeof(Val));
+        for (uint32_t i = 0; i < argc; i++) cargs[i] = argv[i];
+        cargs[argc] = contVal;
+        Val result = rt_apply(clause, argc + 1, cargs);
+        free(cargs);
+        return result;
+    } else {
+        /* final ctl: no continuation argument (abort) */
+        return rt_apply(clause, argc, argv);
+    }
+}
+
+static Val rt_cont_resume(ContObj *cont, Val val) {
+    if (cont->used) rt_panic("one-shot continuation resumed more than once");
+    if (cont->h->dead) rt_panic("continuation used after handler returned");
+    cont->used = 1;
+    cont->value = val;
+    HandlerFrame *h = cont->h;
+    gActiveTop = cont->savedTop;
+    if (swapcontext(&h->schedCtx, &cont->ctx) != 0) {
+        rt_panic("effect continuation switch failed");
+    }
+    gActiveTop = h->parent;
+    if (h->done) {
+        Val args[1];
+        args[0] = h->finalVal;
+        return rt_apply(h->ret, 1, args);
+    }
+    return rt_dispatch_op(h);
+}
+
+Val rt_handle_run(Val comp, Val ret, uint32_t nops,
+                  const uint32_t *opIds, const int *opKinds, Val *clauses) {
+    HandlerFrame *h = (HandlerFrame *)xcalloc(1, sizeof(HandlerFrame));
+    h->parent = gActiveTop;
+    h->comp = comp;
+    h->ret = ret;
+    h->nops = nops;
+    if (nops > 0) {
+        h->opIds = (uint32_t *)xcalloc(nops, sizeof(uint32_t));
+        h->opKinds = (int *)xcalloc(nops, sizeof(int));
+        h->clauses = (Val *)xcalloc(nops, sizeof(Val));
+        for (uint32_t i = 0; i < nops; i++) {
+            h->opIds[i] = opIds[i];
+            h->opKinds[i] = opKinds[i];
+            h->clauses[i] = clauses[i];
+        }
+    }
+    size_t stackSize = 1024 * 1024;
+    h->stack = (char *)xmalloc(stackSize);
+    if (getcontext(&h->compCtx) != 0) rt_panic("getcontext failed");
+    h->compCtx.uc_stack.ss_sp = h->stack;
+    h->compCtx.uc_stack.ss_size = stackSize;
+    h->compCtx.uc_link = NULL;
+    gNewHandler = h;
+    gActiveTop = h;
+    makecontext(&h->compCtx, rt_comp_entry, 0);
+    if (swapcontext(&h->schedCtx, &h->compCtx) != 0) {
+        rt_panic("effect handler switch failed");
+    }
+    gActiveTop = h->parent;
+    Val result;
+    if (h->done) {
+        Val args[1];
+        args[0] = h->finalVal;
+        result = rt_apply(h->ret, 1, args);
+    } else {
+        result = rt_dispatch_op(h);
+    }
+    h->dead = 1;
+    return result;
+}
+
+Val rt_perform(uint32_t opId, uint32_t argc, Val *argv) {
+    HandlerFrame *h = gActiveTop;
+    while (h != NULL && !handlerHasOp(h, opId)) h = h->parent;
+    if (h == NULL) rt_panic("unhandled effect operation");
+    ContObj *cont = (ContObj *)xcalloc(1, sizeof(ContObj));
+    cont->h = h;
+    cont->savedTop = gActiveTop;
+    cont->used = 0;
+    h->pendingOpId = opId;
+    h->pendingArgc = argc;
+    h->pendingArgs = (Val *)xmalloc((size_t)(argc ? argc : 1) * sizeof(Val));
+    for (uint32_t i = 0; i < argc; i++) h->pendingArgs[i] = argv[i];
+    h->pendingCont = cont;
+    if (swapcontext(&cont->ctx, &h->schedCtx) != 0) {
+        rt_panic("effect operation switch failed");
+    }
+    return cont->value;
 }

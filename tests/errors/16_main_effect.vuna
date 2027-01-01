@@ -1,0 +1,5 @@
+effect ask
+  ctl ask : Int -> Int
+
+main : () ->{ask} Int
+main () = ask 1
