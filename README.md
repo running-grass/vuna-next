@@ -17,7 +17,8 @@
 `class` / `instance` / `deriving (Eq, Show)` 与内建 `showValue`；第六阶段加入命名字段
 构造子 `C@{...}` 与记录命名构造/模式；第七阶段加入括号内 `case`/`let` 缩进布局块；第八阶段加入 `impossible`、pattern
 guards 与 `(e : T)` 表达式类型标注；第九阶段加入 effect 参数、跨模块 effect 导出/导入、
-一等 `handler` 值与 `with`。
+一等 `handler` 值与 `with`；第十阶段加入 `Char`/`Float` 类型、字面量、模式、内建与
+完整转义。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
