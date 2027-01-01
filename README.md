@@ -42,10 +42,10 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 ## 上手
 
 ```console
-./scripts/build-seed.sh              # 并行编译 seed/c 8 组切片为 seed/bin/vuna-seed
-./scripts/check-selfhost.sh          # 自举：C 固定点 + seed 跑全部测试
-python3 tests/run.py                 # 自动构建 seed 并跑测试（预编译 runtime、默认并行）
-./scripts/update-seed.sh             # 源码改动后重生成并提交 seed/c 8 组切片
+./scripts/vn.py build-seed       # 并行编译 seed/c 8 组切片为 seed/bin/vuna-seed
+./scripts/vn.py check-selfhost   # 自举：C 固定点 + seed 跑全部测试
+./scripts/vn.py test             # 自动构建 seed 并跑测试（预编译 runtime、默认并行）
+./scripts/vn.py update-seed      # 源码改动后重生成并提交 seed/c 8 组切片
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 /tmp/hello
@@ -69,7 +69,7 @@ examples/                     示例
 tests/                        测试用例与测试运行器
 packages/compiler/tests/     包内测试预留目录
 seed/c/                       自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
-scripts/                      构建 / 更新 seed / 自举检查 / 分层检查脚本
+scripts/                      仓库管理 CLI scripts/vn.py + 共享实现 scripts/vnlib/
 docs/                         设计与规范文档（见 docs/architecture.md）
 ```
 

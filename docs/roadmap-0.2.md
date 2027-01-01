@@ -21,7 +21,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 ## 0.2 验收标准
 
 1. 语言规范、语法/类型规则、标准库文档完整；
-2. 编译器自举固定点稳定（`scripts/check-selfhost.sh`）；
+2. 编译器自举固定点稳定（`scripts/vn.py check-selfhost`）；
 3. 正负例测试、运行时测试、bench 全部通过，且新增 0.2 特性测试；
 4. 示例程序可编译、链接、运行，核心路径不依赖 `rt_vuna_stub` 占位；
 5. CLI 提供完整的 build/run/test 等基本工作流；
@@ -98,7 +98,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
    `/tmp/opencode/vuna-next-legacy-compat-untracked.tar`；
    建议清理前再在 git 上建一个 `wip/legacy-compat` 分支提交，避免临时目录丢失。
 2. **回到干净基线**：以 `a25b2e0` 为 0.2 开发起点，验证基线
-   `tests/run.py`、`scripts/check-selfhost.sh` 与 bench 仍通过。
+   `scripts/vn.py test`、`scripts/vn.py check-selfhost` 与 bench 仍通过。
 3. **按能力重新移植**：从 A 类中逐项挑选，以独立提交重新实现（每项补测试与文档），
    不直接恢复大 diff。
 4. **重写 B 类机制**：先定语言规范/类型规则，再实现原则版本。

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check compiler package layering and module import DAG.
 
 Rules (dependencies flow downward):
@@ -16,8 +15,9 @@ import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-PKG = ROOT / "packages" / "compiler"
+from .paths import COMPILER_ROOT
+
+PKG = COMPILER_ROOT
 LIB = PKG / "lib" / "Compiler"
 ENTRY = "Apps.Main"
 
@@ -44,7 +44,7 @@ def layer_of(mod: str) -> str | None:
     return head if head in LAYERS else None
 
 
-def main() -> int:
+def check_layers() -> int:
     mods: dict[str, tuple[str, pathlib.Path]] = {}
     for p in sorted(LIB.rglob("*.vuna")):
         m = module_name(p)
@@ -123,7 +123,3 @@ def main() -> int:
         + ", ".join(f"{k}={counts[k]}" for k in ("Base", "Surface", "Core", "Codegen", "App"))
     )
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

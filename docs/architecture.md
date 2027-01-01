@@ -23,7 +23,7 @@ packages/compiler/
 Base <- Surface <- Core <- Codegen <- Apps.Main
 ```
 
-规则由 `scripts/check-layers.py` 检查（含模块 import 环检测）：
+规则由 `scripts/vn.py check-layers` 检查（含模块 import 环检测）：
 
 - `Base.*`：通用数组/Map/字符串 helper、诊断、fresh ID 计数器，不依赖编译器其他层；
 - `Surface.*`：`Syntax` / `Fixity` / `Lexer` / `Parser` / `Loader`；只依赖 Base 和 Surface；

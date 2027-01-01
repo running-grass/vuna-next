@@ -11,12 +11,12 @@
 | `vuna-seed emit-c packages/compiler/apps/Main.vuna`（解析 + 类型/效应/QTT 检查 + 代码生成） | **0.13 s**（0.132–0.134） | **112 MiB**（112,020–112,148 KiB） | **0.28 s**（0.274–0.282） | **62 MiB**（62,944–63,160 KiB） | **0.41 s**（0.406–0.424） | **65 MiB**（66,592–66,820 KiB） |
 | 完整编译编译器二进制（`vuna-seed build ...`，含 `cc -O2`） | **4.1 s**（4.05–4.27） | **221 MiB**（226,540–226,764 KiB，主要来自 cc） | **7.2 s**（7.18–7.23） | **327 MiB**（334,380–334,548 KiB，主要来自 cc） | **10.6 s**（10.364–11.044） | **335 MiB**（342,596–342,944 KiB，主要来自 cc） |
 | 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c` | **3.9 s**（3.78–4.00） | **222 MiB**（226,716–226,916 KiB） | **6.9 s**（6.85–6.94） | **327 MiB**（334,528–334,836 KiB） | **10.6 s**（10.501–10.849） | **335 MiB**（342,364–342,736 KiB） |
-| `scripts/check-selfhost.sh`（seed 构建 + C 固定点 + 两轮测试） | **15.8 s** | **221 MiB**（226,556 KiB） | **24.0 s** | **326 MiB**（334,212 KiB） | **52–57 s**（3 次：56.998 / 56.525 / 48.690） | **335 MiB**（342,636–342,880 KiB） |
+| `scripts/vn.py check-selfhost`（seed 构建 + C 固定点 + 两轮测试） | **15.8 s** | **221 MiB**（226,556 KiB） | **24.0 s** | **326 MiB**（334,212 KiB） | **52–57 s**（3 次：56.998 / 56.525 / 48.690） | **335 MiB**（342,636–342,880 KiB） |
 
 B6 测量使用完成 1–8 语法补齐后的当前阶段编译器（包含嵌套块注释、三引号字符串、
 backtick 中缀、`where`、自定义运算符/fixity、class/instance/deriving、命名字段、括号
 内布局、impossible/guards/类型标注、effect 参数与一等 handler、Char/Float、类型别名/
-Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check-selfhost.sh` 每轮均包含
+Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`vn.py check-selfhost` 每轮均包含
 58 个测试 × seed1/seed2 两遍。
 
 规模变化：
@@ -41,7 +41,7 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check
 | `vuna-seed emit-c packages/compiler/apps/Main.vuna` | **0.52 s**（0.521–0.523） | **40 MiB**（40,976–41,016 KiB） |
 | 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c -lm` | **10.5 s**（10.510–10.565） | **389 MiB**（397,928–398,276 KiB） |
 
-`check-selfhost.sh` 通过（C 固定点一致，seed1/seed2 各 **59/59 passed**）；
+`vn.py check-selfhost` 通过（C 固定点一致，seed1/seed2 各 **59/59 passed**）；
 vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hkt` 的完整
 类型类/运算符重载/HKT 字典支持未实现）。
 
@@ -73,7 +73,7 @@ vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hk
   减少约 5.2%；但 `cc -O2` 耗时仍约 10.7 s（仍受单个 ~10.5 万行 C 翻译单元的优化/寄存器
   分配支配），因此进一步降低编译墙钟/内存需要后续**生成 C 按粗粒度模块/编译单元切分
   并行编译**，而不是只靠函数级裁剪。
-- 编译器源码切分后生成 C 的固定点保持一致；`update-seed.sh` 已支持两阶段引导以
+- 编译器源码切分后生成 C 的固定点保持一致；`vn.py update-seed` 已支持两阶段引导以
   适应 codegen 输出变化。
 
 #### 第十四阶段：生成 C 粗粒度切分并行编译（项目默认 `--split 8`）
@@ -134,7 +134,7 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 - 项目默认已切换为 **8 组**（`--split 8`）：默认 `emit-c -o <dir>` 输出 8 个 C 单元 +
   公共 header，默认 `build` 并行编译 8 组；最终 seed 实测默认 `build` 为
   **2.85–2.89 s**（`wait4` RSS 约 108,860 KiB），默认 `emit-c` 为 **0.542–0.544 s**
-  / RSS 约 32.6 MiB。当时 `seed/c/vuna-seed.c` 与 `update-seed.sh` 的单文件固定点
+  / RSS 约 32.6 MiB。当时 `seed/c/vuna-seed.c` 与 `vn.py update-seed` 的单文件固定点
   检查使用 `--split 0`；后续第十六阶段已将提交锚点改为 8 组 split C。
 
 观察：
@@ -143,7 +143,7 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 - B5 前端耗时约 **2.1×**（0.13 s → 0.28 s），生成的 C 变大（约 1.52 MiB），`cc -O2` 时间/内存也相应上升；完整自举检查从 15.8 s 到 24.0 s。
 - B5 的运行时释放验证（非编译器）：顺序调用 1 次与 10 次分配 1024B 字符串的递归 churn 函数，峰值 RSS 分别约 **6.79 MiB** 与 **6.92 MiB**（基本不随调用次数线性增长），说明作用域释放确实回收了堆对象。
 - B5→B6（完成 8 项语法补齐后）：前端 `emit-c` 耗时约 **0.41 s**（较 B5 的 0.28 s 约 +46%），RSS 峰值约 **65 MiB**（较 B5 的 62 MiB 约 +5%），主要来自更大的 Prelude、更多标准库/类型类/语法检查与 typed compiler 核心；生成 C 约 1.95 MiB，`cc -O2` 约 10.6 s / 335 MiB。
-- `check-selfhost.sh` 总耗时增长到约 **52–57 s**，主要是测试数由 37 增至 58、两轮重新编译/运行且 C 文件更大；峰值 RSS 与 `cc` 持平（约 335 MiB）。
+- `vn.py check-selfhost` 总耗时增长到约 **52–57 s**，主要是测试数由 37 增至 58、两轮重新编译/运行且 C 文件更大；峰值 RSS 与 `cc` 持平（约 335 MiB）。
 
 
 #### 第十五阶段：类型类约束 + 运算符/字面量重载 + HKT + 单态化
@@ -172,7 +172,7 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 
 新增 bench 运行时间（`run_bench.py` 默认 8 组 `ct`/`rt`）：`t9/class_num` 编译 0.60 s /
 运行 0.09 s（golden `213227`）；`t9/class_hkt` 编译 0.63 s / 运行 0.44 s（golden
-`400008600000`）；`t9/classes` 运行 0.05 s。`check-selfhost.sh` 通过（单文件 C 固定点、
+`400008600000`）；`t9/classes` 运行 0.05 s。`vn.py check-selfhost` 通过（单文件 C 固定点、
 默认 8 组 split C 固定点、seed1/seed2 各 **60/60 passed**）。
 
 #### 第十六阶段：0.2 正式化与测试运行器优化
@@ -186,28 +186,28 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 现在：
 
 - 编译器 CLI 增加 `--runtime-obj <path>`，`build` 可链接预编译的 runtime 对象；
-- `tests/run.py` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，所有用例复用；
-- `tests/run.py` 增加 `--jobs N`，默认 `min(8, CPU 数)` 线程池并行执行，并按原顺序
+- `scripts/vn.py test` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，所有用例复用；
+- `scripts/vn.py test` 增加 `--jobs N`，默认 `min(8, CPU 数)` 线程池并行执行，并按原顺序
   汇总输出。
 
 同时将提交的自举锚点从单文件 `seed/c/vuna-seed.c` 改为默认 `--split 8` 生成的
-8 组切片 `seed/c/vn_split.h` + `vn_0.c`…`vn_7.c`；`scripts/build-seed.sh` 通过新增的
-`scripts/compile-split-c.sh` 并行编译 8 个单元与 runtime 对象。`update-seed.sh` 与
-`check-selfhost.sh` 校验 8 组 split C 固定点，同时仍比较 `--split 0` 单文件发射的
+8 组切片 `seed/c/vn_split.h` + `vn_0.c`…`vn_7.c`；`scripts/vn.py build-seed` 通过
+共享的 `scripts/vn.py compile-split-c` 并行编译 8 个单元与 runtime 对象。
+`vn.py update-seed` 与 `vn.py check-selfhost` 校验 8 组 split C 固定点，同时仍比较 `--split 0` 单文件发射的
 C 固定点（不编译单文件 C）。
 
 实测（62/62 passed）：
 
 | 场景 | 耗时 |
 |---|---:|
-| 优化前 `tests/run.py` 顺序执行（每例重编 runtime） | **约 20.8 s** |
+| 优化前 `scripts/vn.py test` 顺序执行（每例重编 runtime） | **约 20.8 s** |
 | 优化后 `--jobs 1`（复用 runtime，串行） | **约 5.0–5.5 s** |
 | 优化后默认并行（`--jobs 8`） | **约 1.6–1.7 s** |
-| `scripts/build-seed.sh`（单文件锚点，优化前） | **约 12.5 s** |
-| `scripts/build-seed.sh`（8 组 split 锚点并行编译） | **约 2.26 s** |
-| `python3 tests/run.py` 默认（构建 8 组 split seed + 并行测试） | **约 3.9 s** |
-| `scripts/update-seed.sh`（两阶段引导 + 固定点） | **约 9.9 s** |
-| `scripts/check-selfhost.sh`（固定点 + 两轮 62 项测试） | **约 10.3 s** |
+| `scripts/vn.py build-seed`（单文件锚点，优化前） | **约 12.5 s** |
+| `scripts/vn.py build-seed`（8 组 split 锚点并行编译） | **约 2.26 s** |
+| `./scripts/vn.py test` 默认（构建 8 组 split seed + 并行测试） | **约 3.9 s** |
+| `scripts/vn.py update-seed`（两阶段引导 + 固定点） | **约 9.9 s** |
+| `scripts/vn.py check-selfhost`（固定点 + 两轮 62 项测试） | **约 10.3 s** |
 
 单个可运行用例在预编译 runtime 后由约 0.56 s 降至约 0.08 s（前端约 0.04 s +
 链接小 C 约 0.04 s）；负例仍只经过前端检查，约 0.034 s/项。
@@ -218,14 +218,14 @@ C 固定点（不编译单文件 C）。
 状态记录、泛型 `Array a` / `Map String v` scheme、类型检查期数字字面量变量与
 `FromInt` 校验、带约束顶层无参值按使用点单态化。
 
-同机测得（默认 8 组 split，`fork/exec + wait4`，3 次范围；`tests/run.py` 含并行测试）：
+同机测得（默认 8 组 split，`fork/exec + wait4`，3 次范围；`scripts/vn.py test` 含并行测试）：
 
 | 场景 | 旧基线 `a051f8e` | 中间实现（优化前） | 本轮最终 |
 |---|---:|---:|---:|
 | 默认 `emit-c packages/compiler/apps/Main.vuna` | 0.635–0.642 s / 36.4–36.6 MiB | 0.779–0.801 s / 37.5–37.8 MiB | **0.641–0.645 s / 37.2–37.3 MiB** |
 | 默认 `build packages/compiler/apps/Main.vuna` | 3.188–3.303 s / 113.9–114.1 MiB | 3.418–3.443 s / 115.9–116.4 MiB | **3.279–3.297 s / 115.7–116.3 MiB** |
-| `tests/run.py`（并行） | — | 3.985–3.992 s | **3.996–4.041 s（71/71）** |
-| `scripts/check-selfhost.sh` | — | 11.379–11.387 s | **10.796–10.897 s（71/71）** |
+| `scripts/vn.py test`（并行） | — | 3.985–3.992 s | **3.996–4.041 s（71/71）** |
+| `scripts/vn.py check-selfhost` | — | 11.379–11.387 s | **10.796–10.897 s（71/71）** |
 | `seed/c` split C 大小 | 3,005,368 B / 122,160 行 | 3,054,933 B / 124,168 行 | **3,055,966 B / 124,200 行** |
 
 观察与优化：
@@ -236,17 +236,17 @@ C 固定点（不编译单文件 C）。
   0.64 s，仅比旧基线高约 **0.8%**；RSS 约 +2.2%（37.27 vs 36.4–36.6 MiB），
   来自新增的字面量变量集合、typed 状态 record 更新与额外检查路径。
 - `build` 端到端墙钟仅 +0.0–+0.1 s（相对旧基线约 +1–3%），且主要仍由 8 路并行
-  `cc -O2` 支配；`check-selfhost.sh` 的 10.8 s 比上一阶段实测的约 11.2 s 还略低
+  `cc -O2` 支配；`vn.py check-selfhost` 的 10.8 s 比上一阶段实测的约 11.2 s 还略低
   （并行编译噪声范围内），新增测试未造成明显开销。
-- 新增 `scripts/measure-perf.py`，后续每个阶段可直接复现 `emit-c` / `build` /
-  `tests/run.py` / `check-selfhost.sh` / 生成 C 规模的时间与 RSS 基线：
-  `python3 scripts/measure-perf.py [--runs 3] [--only emit|build|tests|selfhost|size]`。
+- 新增 `scripts/vn.py perf`，后续每个阶段可直接复现 `emit-c` / `build` /
+  `scripts/vn.py test` / `vn.py check-selfhost` / 生成 C 规模的时间与 RSS 基线：
+  `./scripts/vn.py perf [--runs 3] [--only emit|build|tests|selfhost|size]`。
 
 ## 复现方式
 
 ```console
-TMPDIR=/path/on/disk ./scripts/check-selfhost.sh
-./scripts/update-seed.sh
+TMPDIR=/path/on/disk ./scripts/vn.py check-selfhost
+./scripts/vn.py update-seed
 
 # 粗粒度切分 C（实验）
 ./seed/bin/vuna-seed build packages/compiler/apps/Main.vuna -o /tmp/seed-split \

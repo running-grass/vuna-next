@@ -17,7 +17,7 @@ B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已
 `seed/c/`（默认 8 组切片：`vn_split.h` + `vn_0.c` … `vn_7.c`）；每轮迭代用当前
 seed 编译器把源码重新生成 C 更新 `seed/c/`，再由 `parallel cc` 编译得到 seed
 二进制。自举固定点在**生成的 C** 上（seed1 → seed2 生成的 8 组 split C 与单文件
-发射 C 均逐字节一致），验证见脚本 `scripts/check-selfhost.sh`。
+发射 C 均逐字节一致），验证见脚本 `scripts/vn.py check-selfhost`。
 当前 B1–B6 编译器已实现无 tracing GC 的引用计数回收，并在 B6 开始用新特性（typed
 ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 typed 编译器重写与更多
 前端/标准库特性仍在继续。
@@ -37,10 +37,10 @@ runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
 lib/Base/Compat.vuna      短期 Base 兼容层公共 helper（Base.* 重导出）
 examples/                 hello 等示例
-tests/                    测试用例与 tests/run.py（默认构建 seed 并测试）
+tests/                    测试用例与测试运行器（由 scripts/vn.py test 驱动；默认构建 seed 并测试）
 seed/c/                   当前编译器生成的 8 组 split C（vn_split.h + vn_0..vn_7.c，提交进 git）
 seed/bin/                 本地编译出的 seed 二进制（gitignore）
-scripts/                  build-seed.sh / compile-split-c.sh / update-seed.sh / check-selfhost.sh
+scripts/                  仓库管理 CLI vn.py（build-seed / check-selfhost / update-seed / compile-split-c / test / check-layers / perf）与共享实现 vnlib/
 ```
 
 ## 流水线
@@ -171,7 +171,7 @@ B2 在自举编译器内部实现了一个面向当前子集的静态类型检�
   元组、记录、嵌套构造子以及字面量配合通配兜底；缺少分支报错。
 - **类型错误**：不匹配、记录缺字段/未知更新字段、非穷尽匹配、字符串插值
   非 String/Int、条件非 Bool、运算符类型错误等都会在编译期报错。负例位于
-  `tests/errors/`，`tests/run.py` 会同时运行正例与负例。
+  `tests/errors/`，`scripts/vn.py test` 会同时运行正例与负例。
 - **Gradual 边界（B2 临时策略）**：没有类型签名的顶层定义（以及 `axiom`）在
   B2 中视为动态 `Any`，不检查其函数体（否则当前用结构化记录/数组编写的自举
   编译器自身无法通过）；`arrayGet` / `mapGet` 等动态原语也返回/接受 `Any`。
@@ -521,7 +521,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - 编译器源码渐进切分：新增 `packages/compiler/lib/Compiler/{Ast,Util,State,Lexer,Parser}.vuna`，
     `Main.vuna` 从 8,905 行降至 5,944 行（各模块 165/150/49/613/2,203 行）；
     后续可继续把 Loader/Resolver/TypeChecker/Codegen 拆出；
-  - `scripts/update-seed.sh` 改为两阶段引导：先由当前 seed 编译当前源码得到 stage
+  - `scripts/vn.py update-seed` 改为两阶段引导：先由当前 seed 编译当前源码得到 stage
     编译器，再由 stage 生成 seed1 C 并检查 seed2 固定点，使代码生成行为变更也能
     正确更新提交的 seed。
 - **生成 C 的粗粒度切分（第十四阶段，默认 8 组）**：
@@ -534,7 +534,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - 分组方式：对所有可达顶层函数/值按解析顺序做数量均衡的连续分组，lambda 继承所属
     顶层函数/值所在组；构造子全局/函数、`vn_init` 与 `main` 放入 group 0；公共头文件
     提供 `extern` 构造子全局、`static inline vn_bool` 与全部非 `static` 函数原型；
-  - `scripts/check-selfhost.sh` 增加 4 组 split C 固定点校验。
+  - `scripts/vn.py check-selfhost` 增加 4 组 split C 固定点校验。
 - **类型类、运算符/字面量重载、HKT 与单态化（第十五阶段）**：
   - 语法：类方法支持括号运算符名（`(+)`、`(==)`、`(>>=)` 等）；`class C a => D a where`
     解析父类约束；函数签名支持逗号分隔多约束 `Num a, FromInt a => ...`，约束保存到
@@ -605,7 +605,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   性能观察见 `docs/performance.md` 第十七阶段。
 - 自举锚点 `seed/c/` 已切换到新编译器生成的 C 固定点。由于新覆盖检查
   允许 Prelude 中的 `index`/`vzipWith`，更新锚点时先用新编译器的前一阶段产物生成
-  完整 C，再由其编译自身验证固定点；之后 `scripts/check-selfhost.sh` 的 C 固定点与
+  完整 C，再由其编译自身验证固定点；之后 `scripts/vn.py check-selfhost` 的 C 固定点与
   seed1/seed2 两轮测试均通过（第三阶段后为 46 个测试）。
 
 ## 内置原语（builtins）
@@ -672,12 +672,12 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 ## CLI
 
 ```console
-./scripts/build-seed.sh      # 从 seed/c 8 组切片并行编译 seed 二进制
-./scripts/update-seed.sh     # 用 seed 重生成并更新 seed/c 8 组切片（校验 C 固定点）
-./scripts/check-selfhost.sh  # 自举：C 固定点 + seed1/seed2 跑全部测试
-python3 tests/run.py         # 默认自动构建 seed 并跑测试（预编译 runtime、默认并行）
-python3 tests/run.py --compiler seed/bin/vuna-seed
-python3 tests/run.py --jobs 4 # 指定并行测试 worker 数
+./scripts/vn.py build-seed      # 从 seed/c 8 组切片并行编译 seed 二进制
+./scripts/vn.py update-seed     # 用 seed 重生成并更新 seed/c 8 组切片（校验 C 固定点）
+./scripts/vn.py check-selfhost  # 自举：C 固定点 + seed1/seed2 跑全部测试
+./scripts/vn.py test            # 默认自动构建 seed 并跑测试（预编译 runtime、默认并行）
+./scripts/vn.py test --compiler seed/bin/vuna-seed
+./scripts/vn.py test --jobs 4   # 指定并行测试 worker 数
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.gen
@@ -696,10 +696,10 @@ python3 tests/run.py --jobs 4 # 指定并行测试 worker 数
 `vn_split.h` + `vn_0.c..vn_{N-1}.c`），`build` 写入 `<out>.gen/`（若给 `--emit-c`
 则用其作为目录）并并行编译各单元；`--split 0` 输出单文件 C。`emit-c` 省略 `-o`
 时仍向 stdout 打印单文件 C；`seed/c/` 自举锚点保存默认 `--split 8` 生成的 8 组
-切片，单文件 `--split 0` 发射固定点仍由 `scripts/check-selfhost.sh` 与
-`scripts/update-seed.sh` 校验。
+切片，单文件 `--split 0` 发射固定点仍由 `scripts/vn.py check-selfhost` 与
+`scripts/vn.py update-seed` 校验。
 
-`tests/run.py` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，之后所有用例通过
+`scripts/vn.py test` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，之后所有用例通过
 `--runtime-obj` 复用该对象；测试默认用 `ThreadPoolExecutor` 并行执行（默认 worker 数
 `min(8, CPU 数)`，`--jobs N` 可覆盖），并按原顺序汇总输出。
 
