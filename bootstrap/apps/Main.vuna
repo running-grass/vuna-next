@@ -57,6 +57,8 @@ data SurfaceTypeKind where
   StApp : SurfaceTypeKind
   StRow : SurfaceTypeKind
   StEffRow : SurfaceTypeKind
+  StSigma : SurfaceTypeKind
+  StEq : SurfaceTypeKind
 
 -- Internal type node kinds (B2 type checker)
 data InternalTypeKind where
@@ -112,6 +114,7 @@ data DeclKind where
   DFixity : DeclKind
   DClass : DeclKind
   DInstance : DeclKind
+  DTypeAlias : DeclKind
 
 -- Export entry kinds
 data ExportKind where
@@ -1962,8 +1965,28 @@ parseEffectRowRest names tailBox =
 
 parseType () = parseTypeArrow ()
 
+isSigmaBinderAt () =
+  if isSym "(" then
+    let closeIdx = arrayGet (findMatchingClose "(" ")") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == TkSym && (tokenAt (closeIdx + 1)).tv == "**" then 1
+    else 0
+  else 0
+
+parseSigmaType () =
+  let _ = expectSym "(" in
+  let bname = expectIdent () in
+  let _ = expectSym ":" in
+  let arg = parseType () in
+  let _ = expectSym ")" in
+  let _ = expectSym "**" in
+  let ret = parseTypeArrow () in
+  { k = StSigma, arg = arg, binder = bname, ret = ret }
+
 parseTypeArrow () =
-  if isImplicitBinderAt () == 1 then
+  if isSigmaBinderAt () == 1 then
+    parseSigmaType ()
+  else if isImplicitBinderAt () == 1 then
     parseImplicitBinderArrow ()
   else if isExplicitBinderAt () == 1 then
     parseExplicitBinderArrow ()
@@ -1973,6 +1996,9 @@ parseTypeArrow () =
       let row = parseEffectRowAst () in
       let ret = parseTypeArrow () in
       { k = StArrow, arg = lhs, ret = ret, row = row, binder = "", mult = 2, implicit = 0, binderTy = 0 }
+    else if acceptSym "=" == 1 then
+      let rhs = parseTypeApp () in
+      { k = StEq, lhs = lhs, rhs = rhs }
     else lhs
 
 parseTypeApp () =
@@ -2313,6 +2339,34 @@ parseDataCtors ctors =
     let _ = pskipNewlines () in
     parseDataCtors ctors
 
+parseTypeAlias exportFlag line =
+  let _ = expectKw "type" in
+  let name = expectIdent () in
+  let params = arrayNew () in
+  let _ =
+    if acceptSym "(" == 1 then
+      let _ = parseTypeAliasParenParams params in
+      expectSym ")"
+    else parseTypeAliasParams params
+  in
+  let _ = expectSym "=" in
+  let ty = parseType () in
+  let _ = expectNewlineOpt () in
+  { k = DTypeAlias, name = name, params = params, ty = ty, exportFlag = exportFlag, line = line }
+
+parseTypeAliasParams params =
+  if isSym "=" || (pcur ()).tk == TkNewline || (pcur ()).tk == TkEof then 0
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseTypeAliasParams params
+  else 0
+
+parseTypeAliasParenParams params =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush params (expectIdent ()) in
+    if acceptSym "," == 1 then parseTypeAliasParenParams params else 0
+
 parseClassParams params =
   if isKw "where" then 0
   else if (pcur ()).tk == TkIdent then
@@ -2605,6 +2659,7 @@ parseTopDecl () =
       let stype = parseType () in
       let _ = expectNewlineOpt () in
       { k = DSig, name = name, stype = stype, isAxiom = 1, exportFlag = exportFlag, line = t.tl }
+    else if kw == "type" then parseTypeAlias exportFlag t.tl
     else if kw == "infixl" || kw == "infixr" || kw == "infix" then
       parseFixityDecl exportFlag t.tl kw
     else if kw == "class" then parseClass exportFlag t.tl
@@ -2859,6 +2914,7 @@ makeBuiltins () =
   let _ = addBuiltin m "floatToInt" 1 RbInt "rt_float_to_int" in
   let _ = addBuiltin m "strFromFloat" 1 RbStr "rt_str_from_float" in
   let _ = addBuiltin m "strToFloat" 1 RbAny "rt_str_to_float" in
+  let _ = addBuiltin m "refl" 1 RbUnit "rt_refl" in
   let _ = addBuiltin m "print" 1 RbUnit "rt_print" in
   let _ = addBuiltin m "println" 1 RbUnit "rt_println" in
   let _ = addBuiltin m "eprint" 1 RbUnit "rt_eprint" in
@@ -4313,9 +4369,32 @@ rowFindFlexTail tails i n =
 tyUnifyRows a b =
   if rowSubsume a b == 1 then rowSubsume b a else 0
 
+tyPlusType a b =
+  let na = tyNormalize a in
+  if tyKind na == TyTermCon then
+    let node = tyNode na in
+    let name = lastDottedSegment (arrayGet node 1) in
+    let args = arrayGet node 2 in
+    if name == "Zero" then tyNormalize b
+    else if name == "Succ" && arrayLength args == 1 then
+      tyTermConId (arrayGet node 1) (arrayOf1 (tyPlusType (arrayGet args 0) b))
+    else tyTermConId "Plus" (arrayOf2 na (tyNormalize b))
+  else tyTermConId "Plus" (arrayOf2 na (tyNormalize b))
+
+tyNormalize ty =
+  let r = tyResolve ty in
+  if tyKind r == TyTermCon then
+    let node = tyNode r in
+    let name = lastDottedSegment (arrayGet node 1) in
+    let args = arrayGet node 2 in
+    if name == "Plus" && arrayLength args == 2 then
+      tyPlusType (tyNormalize (arrayGet args 0)) (tyNormalize (arrayGet args 1))
+    else r
+  else r
+
 tySubsume actual expected =
-  let ra = tyResolve actual in
-  let rb = tyResolve expected in
+  let ra = tyNormalize actual in
+  let rb = tyNormalize expected in
   if ra == rb then 0
   else
     let ka = tyKind ra in
@@ -4331,8 +4410,8 @@ tySubsume actual expected =
     else tyUnify ra rb
 
 tyUnify a b =
-  let ra = tyResolve a in
-  let rb = tyResolve b in
+  let ra = tyNormalize a in
+  let rb = tyNormalize b in
   if ra == rb then 0
   else
     let na = tyNode ra in
@@ -4838,6 +4917,16 @@ resolveTyAst ast varmap =
     tyRecordId out 0
   else if k == StApp then
     resolveTyApp ast.fn ast.args varmap
+  else if k == StSigma then
+    let a = resolveTyAst ast.arg varmap in
+    let bvar = tyFreshVarFlag 1 in
+    let _ = mapSet varmap ast.binder bvar in
+    let b = resolveTyAst ast.ret varmap in
+    tyTupleId (arrayOf2 a b)
+  else if k == StEq then
+    let l = resolveTyAst ast.lhs varmap in
+    let r = resolveTyAst ast.rhs varmap in
+    tyTermConId "Eq" (arrayOf2 l r)
   else if k == StRow then primAny ()
   else rFail ("unsupported type syntax kind " ++ strFromInt k)
 
@@ -4858,7 +4947,12 @@ resolveTyApp fn args varmap =
   if fn.k != StName then rFail "type application requires a named type constructor"
   else
     let name = fn.name in
-    if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
+    if name == "Plus" || name == "Add" || name == "plus" || name == "addNat" then
+      let rargs = arrayNew () in
+      let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
+      if arrayLength rargs != 2 then rFail ("type-level '" ++ name ++ "' expects 2 arguments")
+      else tyPlusType (arrayGet rargs 0) (arrayGet rargs 1)
+    else if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
       rFail ("type '" ++ name ++ "' does not take type arguments")
     else if hasTypeInfoName name == 1 then
       let tinfo = lookupTypeInfo name in
@@ -4877,6 +4971,10 @@ applyTypeInfo tinfo args =
   let params = tinfo.tiParams in
   if arrayLength args != arrayLength params then
     rFail ("type '" ++ tinfo.tiName ++ "' expects " ++ strFromInt (arrayLength params) ++ " type arguments, got " ++ strFromInt (arrayLength args))
+  else if tinfo.tiIsAlias == 1 then
+    let varmap = mapNew () in
+    let _ = applyTypeAliasParams params args varmap 0 (arrayLength params) in
+    resolveTyAst tinfo.tiAliasAst varmap
   else if tinfo.tiIsRecord == 1 then
     let box = tinfo.tiTemplateBox in
     let template = arrayGet box 0 in
@@ -4889,6 +4987,12 @@ applyTypeInfo tinfo args =
       tyCloneSubst template subst
   else
     tyConId tinfo.tiCanonical args
+
+applyTypeAliasParams params args varmap i n =
+  if i >= n then 0
+  else
+    let _ = mapSet varmap (arrayGet params i) (arrayGet args i) in
+    applyTypeAliasParams params args varmap (i + 1) n
 
 applyTypeSubst paramVars args subst i n =
   if i >= n then 0
@@ -5319,9 +5423,18 @@ inferInterpGo parts i n env =
 inferApp e env =
   if e.fn.k == ROp then inferOpApp e env
   else if e.fn.k == RMethod then inferMethodApp e env
+  else if e.fn.k == RBuiltin && e.fn.info.biName == "refl" then inferReflApp e env
   else
     let fty = inferExpr e.fn env in
     inferApplyArgs fty e.args 0 (arrayLength e.args) env
+
+inferReflApp e env =
+  let args = e.args in
+  let _ = if arrayLength args != 1 then rFail "refl expects one Unit argument" else 0 in
+  let aty = inferExpr (arrayGet args 0) env in
+  let _ = tySubsume aty (primUnit ()) in
+  let t = tyFreshVarFlag 1 in
+  tyTermConId "Eq" (arrayOf2 t t)
 
 lookupInstanceFor classInfo key =
   let full = classInfo.clName ++ "|" ++ key in
@@ -5897,8 +6010,8 @@ tySplitArrowsGo ty args =
   else r
 
 tyCompatible a b =
-  let ra = tyResolve a in
-  let rb = tyResolve b in
+  let ra = tyNormalize a in
+  let rb = tyNormalize b in
   if ra == rb then 1
   else
     let ka = tyKind ra in
@@ -6483,7 +6596,7 @@ fillSyntheticParams out i n =
 
 resolveDataDecl info decl =
   let canonical = rName () ++ "." ++ decl.name in
-  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = makeDataParams decl, tiCanonical = canonical, tiIsRecord = 0, tiTemplateBox = makeTemplateBox () } in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = makeDataParams decl, tiCanonical = canonical, tiIsRecord = 0, tiIsAlias = 0, tiAliasAst = 0, tiTemplateBox = makeTemplateBox () } in
   let ctors = decl.ctors in
   let n = arrayLength ctors in
   let _ = resolveDataCtors info tinfo ctors 0 n in
@@ -6523,9 +6636,17 @@ exportCtorNamesGo info typeName names i n =
     let _ = addExport info cn (exportEntry EkCtor ci typeName (arrayNew ())) in
     exportCtorNamesGo info typeName names (i + 1) n
 
+resolveTypeAliasDecl info decl =
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 0, tiIsAlias = 1, tiAliasAst = decl.ty, tiTemplateBox = makeTemplateBox () } in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  let _ = if decl.exportFlag == 1 then addExport info decl.name (exportEntry EkType tinfo decl.name (arrayNew ())) else 0 in
+  0
+
 resolveRecordDecl info decl =
   let canonical = rName () ++ "." ++ decl.name in
-  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 1, tiTemplateBox = makeTemplateBox () } in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 1, tiIsAlias = 0, tiAliasAst = 0, tiTemplateBox = makeTemplateBox () } in
   let fields = decl.fields in
   let _ = resolveRecordDeclFields tinfo fields 0 (arrayLength fields) in
   let _ = mapSet info.miLocalType decl.name tinfo in
@@ -6843,6 +6964,7 @@ collectLocalDecls decls i n info clausesMap clauseNames sigExport =
     let _ =
       if d.k == DData then resolveDataDecl info d
       else if d.k == DRecord then resolveRecordDecl info d
+      else if d.k == DTypeAlias then resolveTypeAliasDecl info d
       else if d.k == DEffect then declareEffectDecl info d
       else if d.k == DSig then sigExportMark sigExport d.name d.exportFlag
       else if d.k == DClause then pushClauseDecl clausesMap clauseNames d

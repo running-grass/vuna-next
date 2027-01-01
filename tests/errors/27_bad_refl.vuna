@@ -1,0 +1,5 @@
+bad : Zero = Succ Zero
+bad = refl ()
+
+main : () ->{io} ()
+main () = println "ok"

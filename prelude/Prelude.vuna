@@ -308,3 +308,7 @@ instance Show Char where
 
 instance Show Float where
   show x = showValue x
+
+export vappend : {m : Nat} -> {n : Nat} -> {a : Type} -> Vec m a -> Vec n a -> Vec (Plus m n) a
+vappend VNil ys = ys
+vappend (VCons x xs) ys = VCons x (vappend xs ys)

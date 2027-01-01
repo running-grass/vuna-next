@@ -452,8 +452,21 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - 字符串转义扩展支持 `\xNN` 与 `\uXXXX`（UTF-8 编码）；Prelude 增加
     `Eq`/`Show` 的 `Char`/`Float` 实例；
   - 正例 `tests/cases/26_b6_char_float.vuna`、`tests/cases/27_b6_float_match.vuna`。
+- **类型别名、Sigma、等式与类型层归约**（第十一阶段）：
+  - `type Name params = Type`（支持括号参数与普通参数），别名展开在 `applyTypeInfo`
+    中按参数替换；可导出/导入；
+  - Sigma 语法 `(x : A) ** B`：解析为带依赖 binder 的 `StSigma`，类型检查期展开为
+    二元组类型（binder 作为一阶项变量参与索引统一），因而可用普通 `(a, b)` 构造/
+    模式与 `fst`/`snd`；没有独立 Sigma 投影/消除器；
+  - 等式类型 `a = b` 解析为类型层项 `Eq a b`；内建 `refl ()` 产生 `Eq t t` 并在
+    统一时检查定义相等（当前未实现 `rewrite`/等式消除/传输）；
+  - 类型层归约：`Plus`/`Add`/`plus`/`addNat` 在 `Zero`/`Succ` 上做定义性归约，
+    `tyUnify`/`tySubsume`/`tyCompatible` 先归一化；Prelude 新增
+    `vappend : Vec m a -> Vec n a -> Vec (Plus m n) a`；
+  - 正例 `tests/cases/28_b6_alias_sigma_eq.vuna`，负例
+    `tests/errors/27_bad_refl.vuna`（`Zero = Succ Zero` 的 `refl` 被拒绝）。
 - 仍待补充的前端特性：`handle` 的 `{ ... }` 花括号语法、括号内 `handle` 布局、
-  `case` 分支 guards 等（见 B4 已知边界）。
+  `case` 分支 guards、完整等式消除/rewrite、通用类型层函数定义与归约等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 
@@ -591,4 +604,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，已完成十阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例。后续：`handle { ... }` 与括号内 handle 布局、类型别名/Sigma/等式/类型层归约 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线。后续：`handle { ... }` 与括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数与更多前端/标准库细节、编译器完整 typed 重写 |

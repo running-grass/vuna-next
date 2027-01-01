@@ -353,6 +353,10 @@ Val rt_panic_val(Val msg) {
     return 0;
 }
 
+void rt_refl(Val unit) {
+    (void)unit;
+}
+
 Val rt_str_concat(Val a, Val b) {
     StrObj *x = as_str(a);
     StrObj *y = as_str(b);

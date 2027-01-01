@@ -132,5 +132,6 @@ void rt_init(void);
 void rt_panic(const char *msg);
 void rt_match_fail(void);
 Val rt_panic_val(Val msg);
+void rt_refl(Val unit);
 
 #endif

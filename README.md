@@ -5,8 +5,7 @@
 目标：参考 vuna 当前前端语法，实现 **Koka 式效应系统 + Idris2 式依赖类型 / QTT**，
 最终自举，使用原生 native 后端，无 tracing GC。
 
-当前状态：**B6 进行中（已完成三阶段：前端语法/标准库扩充、编译器源码 typed ADT
-重写、锚点切换）**。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），
+当前状态：**B6 进行中（1–8 语法补齐已完成，编译器 typed 核心与锚点持续更新）**。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），
 实现 ADT / 记录 / 泛型、Koka 式效应行/handler/一次性续延、B4 多重量/依赖 Pi/归纳族/
 终止检查、B5 无 tracing GC 的引用计数与作用域 drop；B6 加入嵌套块注释、三引号多行
 字符串、带 `'` 标识符、Prelude 的 `Nat`/`Fin`/`Vec` 依赖类型标准库与跨列索引覆盖检查，
@@ -18,7 +17,8 @@
 构造子 `C@{...}` 与记录命名构造/模式；第七阶段加入括号内 `case`/`let` 缩进布局块；第八阶段加入 `impossible`、pattern
 guards 与 `(e : T)` 表达式类型标注；第九阶段加入 effect 参数、跨模块 effect 导出/导入、
 一等 `handler` 值与 `with`；第十阶段加入 `Char`/`Float` 类型、字面量、模式、内建与
-完整转义。
+完整转义；第十一阶段加入类型别名、Sigma、等式类型/`refl`、类型层 `Plus` 归约与
+`vappend`。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
@@ -65,10 +65,13 @@ docs/               设计与规范文档
   索引覆盖与依赖类型
 - **B5（已完成）**：QTT 线性使用检查延续 + Perceus 风格 owned/borrow 引用计数与
   作用域 drop（无 tracing GC）；前端 RSS 峰值约下降 44%，见 `docs/performance.md`
-- **B6（进行中，已完成两阶段）**：第一阶段补全前端语法（嵌套块注释 `{- ... -}`、三引号
+- **B6（进行中，1–8 语法补齐已完成）**：第一阶段补全前端语法（嵌套块注释 `{- ... -}`、三引号
   多行字符串 `"""..."""`、`'` 标识符）、扩充 Prelude（`Nat`/`Fin`/`Vec`、列表工具、
   跨列索引覆盖检查）、用 typed ADT/record 重写编译器内部 kind/token 表示并切换自举锚点；
   第二阶段加入 backtick 中缀调用、更多列表/Maybe/Result/Fin/Vec 标准库组合子，以及
   `HandlerKind` typed ADT；第三阶段加入 `where` 局部绑定、整数字面量下划线/`0x`/`0b`/`0o`
-  与 `all`/`any`/`sum`/`product`/`lookup`。完整 typed 编译器源码重写、更多前端语法与
-  标准库仍在继续；编译性能基线见 `docs/performance.md`
+  与 `all`/`any`/`sum`/`product`/`lookup`；第四至十一阶段依次补齐自定义运算符/fixity、
+  class/instance/deriving、命名字段构造子、括号内布局、impossible/guards/类型标注、
+  effect 参数/跨模块 effect/一等 handler、Char/Float/完整转义、类型别名/Sigma/等式/
+  类型层 Plus 归约。完整 typed 编译器源码重写与后续前端/标准库细节仍在继续；编译性能
+  基线见 `docs/performance.md`
