@@ -974,6 +974,7 @@ makePs () =
   let _ = arrayPush a 0 in
   let _ = arrayPush a 0 in
   let _ = arrayPush a "" in
+  let _ = arrayPush a 0 in
   a
 
 gPs = makePs ()
@@ -1013,6 +1014,9 @@ describeTok t =
   else if t.tk == TkNewline then "end of line"
   else if t.tk == TkIndent then "indent"
   else if t.tk == TkDedent then "dedent"
+  else if t.tk == TkIntLit then strFromInt t.tv
+  else if t.tk == TkStringLit then showValue t.tv
+  else if t.tk == TkCharLit || t.tk == TkFloatLit then showValue t.tv
   else t.tv
 
 isSym s =
@@ -1077,7 +1081,7 @@ isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with" || s == "return" || s == "fun" || s == "ctl" || s == "linear" || s == "final"
 
 isLowerIdent s =
   let c = strAt s 0 in
@@ -1110,6 +1114,7 @@ parsePatCon () =
   else if t.tk == TkIdent then
     let name = parseQualifiedName () in
     if isSym "@" then parseNamedConPat name
+    else if isSym "{" && startsUpperIdent name == 1 then parseNamedRecordPat name
     else
       let args = arrayNew () in
       let _ = parsePatConArgs args in
@@ -1118,6 +1123,19 @@ parsePatCon () =
 
 parseNamedConPat name =
   let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let openBox = arrayNew () in
+  let _ = arrayPush openBox 0 in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedConPatFields fields openBox in
+      expectSym "}"
+  in
+  { k = PNamedCtor, name = name, fields = fields, open = arrayGet openBox 0 }
+
+parseNamedRecordPat name =
   let _ = expectSym "{" in
   let fields = arrayNew () in
   let openBox = arrayNew () in
@@ -1187,6 +1205,7 @@ parsePatAtom () =
     else
       let name = parseQualifiedName () in
       if isSym "@" then parseNamedConPat name
+      else if isSym "{" && startsUpperIdent name == 1 then parseNamedRecordPat name
       else { k = PCon, name = name, args = arrayNew () }
   else if isSym "(" then
     let _ = padvance () in
@@ -1261,7 +1280,7 @@ parseRecordPatFields fields isOpen =
 baseOpPrec op =
   if op == "||" then 1
   else if op == "&&" then 2
-  else if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
+  else if op == "==" || op == "!=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
   else if op == "::" then 4
   else if op == "++" then 5
   else if op == "+" || op == "-" then 6
@@ -1286,11 +1305,34 @@ pExpr minPrec =
   let lhs = pUnary () in
   pExprLoop lhs minPrec
 
+isContOpToken t =
+  t.tk == TkSym && t.tv != "`" && not (isReservedOp t.tv)
+
 pExprLoop lhs minPrec =
   if pget 2 == 1 then lhs
   else
     let t = pcur () in
-    if t.tk == TkSym && t.tv == "`" && 8 >= minPrec then
+    if t.tk == TkNewline && (ppeek 1).tk == TkIndent && isContOpToken (tokenAt (pget 1 + 2)) then
+      let _ = padvance () in
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let _ = pset 4 (pget 4 + 1) in
+      pExprLoop lhs minPrec
+    else if t.tk == TkNewline && isContOpToken (ppeek 1) then
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      pExprLoop lhs minPrec
+    else if pget 4 > 0 && t.tk == TkNewline && (ppeek 1).tk == TkDedent then
+      let _ = padvance () in
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let _ = pset 4 (pget 4 - 1) in
+      pExprLoop lhs minPrec
+    else if pget 4 > 0 && t.tk == TkDedent then
+      let _ = padvance () in
+      let _ = pset 4 (pget 4 - 1) in
+      pExprLoop lhs minPrec
+    else if t.tk == TkSym && t.tv == "`" && 8 >= minPrec then
       let _ = padvance () in
       let fname = parseQualifiedName () in
       let _ = expectSym "`" in
@@ -1309,7 +1351,7 @@ pExprLoop lhs minPrec =
         if op == "::" then
           { k = ECons, head = lhs, tail = rhs }
         else if baseOpPrec op >= 0 then
-          { k = EBinOp, op = op, lhs = lhs, rhs = rhs }
+          { k = EBinOp, op = (if op == "/=" then "!=" else op), lhs = lhs, rhs = rhs }
         else
           let fnNode = { k = EVar, name = op } in
           let app1 = { k = EApp, fn = fnNode, args = arrayOf lhs } in
@@ -1337,9 +1379,32 @@ pApplication () =
   let fn = pPostfix () in
   let args = arrayNew () in
   let _ = pAppArgs args in
+  let _ = pIndentedAppArgs args in
   if arrayLength args > 0 then
     { k = EApp, fn = fn, args = args }
   else fn
+
+isContinuationArgTok t =
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
+  else if t.tk == TkIdent then if isReservedWord t.tv then 0 else 1
+  else if t.tk == TkSym then if t.tv == "(" || t.tv == "[" || t.tv == "{" then 1 else 0
+  else 0
+
+pIndentedAppArgs args =
+  if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && isContinuationArgTok (tokenAt (pget 1 + 2)) == 1 then
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = pIndentedAppArgsLoop args in
+    if (pcur ()).tk == TkDedent then padvance () else perr "unterminated indented application"
+  else 0
+
+pIndentedAppArgsLoop args =
+  let _ = pskipNewlines () in
+  if (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then 0
+  else
+    let a = pExprStart () in
+    let _ = arrayPush args a in
+    pIndentedAppArgsLoop args
 
 pAppArgs args =
   if pget 2 == 0 && argStart () == 1 then
@@ -1358,6 +1423,10 @@ pPostfixLoop e =
     let field = expectIdent () in
     pPostfixLoop { k = EProj, base = e, field = field }
   else e
+
+startsUpperIdent s =
+  let c = strAt s 0 in
+  if c >= 65 && c <= 90 then 1 else 0
 
 pPrimary () =
   let t = pcur () in
@@ -1389,6 +1458,8 @@ pPrimary () =
       let _ = padvance () in
       if isSym "@" && (ppeek 1).tk == TkSym && (ppeek 1).tv == "{" then
         parseNamedCtorExpr t.tv
+      else if isSym "{" && startsUpperIdent t.tv == 1 then
+        parseNamedRecordExpr t.tv
       else { k = EVar, name = t.tv }
   else if isSym "\\" then parseLambda ()
   else if isSym "(" then
@@ -1421,6 +1492,17 @@ pPrimary () =
 
 parseNamedCtorExpr name =
   let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedCtorExprFields fields in
+      expectSym "}"
+  in
+  { k = ENamedCtor, name = name, fields = fields }
+
+parseNamedRecordExpr name =
   let _ = expectSym "{" in
   let fields = arrayNew () in
   let _ =
@@ -1767,6 +1849,9 @@ parseLambdaParams params =
   if isSym "=>" then 0
   else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
     perr "expected '=>' in lambda"
+  else if isSym "," then
+    let _ = padvance () in
+    parseLambdaParams params
   else if isSym "(" then
     let savePos = pget 1 in
     let _ = padvance () in
@@ -1848,7 +1933,8 @@ parseRecordFieldsGo fields =
 
 typeAtomStart () =
   let t = pcur () in
-  if t.tk == TkIdent then
+  if t.tk == TkIntLit then 1
+  else if t.tk == TkIdent then
     if t.tv == "where" || t.tv == "deriving" || t.tv == "in" then 0 else 1
   else if t.tk == TkSym && (t.tv == "(" || t.tv == "{" || t.tv == "[") then 1
   else 0
@@ -1952,6 +2038,7 @@ parseEffectRowAst () =
 parseEffectRowRest names tailBox =
   let n = expectIdent () in
   let _ = arrayPush names n in
+  let _ = parseEffectRowArgs () in
   if acceptSym "|" == 1 then
     let t = expectIdent () in
     let _ = arraySet tailBox 0 t in
@@ -1963,7 +2050,38 @@ parseEffectRowRest names tailBox =
     let _ = expectSym "}" in
     0
 
-parseType () = parseTypeArrow ()
+parseEffectRowArgs () =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if isSym "}" || isSym "," || isSym "|" then 0
+  else if typeAtomStart () == 1 then
+    let _ = parseTypeAtom () in
+    parseEffectRowArgs ()
+  else 0
+
+parseType () =
+  let idx = findConstraintArrowIdx () in
+  if idx >= 0 then
+    let _ = pset 1 (idx + 1) in
+    parseTypeArrow ()
+  else parseTypeArrow ()
+
+findConstraintArrowIdx () =
+  let tokens = pget 0 in
+  findConstraintArrowIdxGo tokens (pget 1) (arrayLength tokens) 0
+
+findConstraintArrowIdxGo tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if depth <= 0 && (t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof) then 0 - 1
+    else if depth <= 0 && t.tk == TkSym && (t.tv == ")" || t.tv == "}" || t.tv == "]") then 0 - 1
+    else if depth == 0 && t.tk == TkSym && t.tv == "=>" then i
+    else if t.tk == TkSym && (t.tv == "(" || t.tv == "{" || t.tv == "[") then
+      findConstraintArrowIdxGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (t.tv == ")" || t.tv == "}" || t.tv == "]") then
+      findConstraintArrowIdxGo tokens (i + 1) n (depth - 1)
+    else findConstraintArrowIdxGo tokens (i + 1) n depth
 
 isSigmaBinderAt () =
   if isSym "(" then
@@ -2016,7 +2134,10 @@ parseTypeAppArgs args =
 
 parseTypeAtom () =
   let t = pcur () in
-  if t.tk == TkIdent then
+  if t.tk == TkIntLit then
+    let _ = padvance () in
+    { k = StName, name = "Any" }
+  else if t.tk == TkIdent then
     let name = parseQualifiedName () in
     let _ = if name == "Type" && (pcur ()).tk == TkIntLit then padvance () else 0 in
     { k = StName, name = name }
@@ -2052,11 +2173,15 @@ parseTypeRecord () =
   let _ = expectSym "{" in
   let fields = arrayNew () in
   if acceptSym "}" == 1 then
-    { k = StRecord, fields = fields }
+    { k = StRecord, fields = fields, open = 0 }
   else
     let _ = parseTypeRecordFields fields in
+    let open = if acceptSym "|" == 1 then
+      let _ = expectIdent () in
+      1
+    else 0 in
     let _ = expectSym "}" in
-    { k = StRecord, fields = fields }
+    { k = StRecord, fields = fields, open = open }
 
 parseTypeRecordFields fields =
   let label = expectIdent () in
@@ -2204,6 +2329,40 @@ parseData exportFlag kw line =
   let params = arrayNew () in
   let exportCtorsKind = arrayNew () in
   let _ = arrayPush exportCtorsKind 0 in
+  if isSym "=" then
+    parseDataEq exportFlag kw line name params exportCtorsKind
+  else
+    parseDataWhere exportFlag kw line name params exportCtorsKind
+
+parseDataEq exportFlag kw line name params exportCtorsKind =
+  let _ = padvance () in
+  let ctorLine = (pcur ()).tl in
+  let cname = expectIdent () in
+  let argTys = arrayNew () in
+  let _ = parseDataEqArgs argTys in
+  let retTy = { k = StName, name = name } in
+  let ctype = buildCtorArgTypes argTys 0 (arrayLength argTys) retTy in
+  let arity = arrayLength argTys in
+  let ctors = arrayNew () in
+  let _ = arrayPush ctors { cname = cname, carity = arity, cline = ctorLine, ctype = ctype, cfields = arrayNew () } in
+  let _ = expectNewlineOpt () in
+  { k = DData, name = name, params = params, kindAst = { k = StName, name = "Type" }, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", derivings = arrayNew (), line = line }
+
+parseDataEqArgs argTys =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if t.tk == TkSym && t.tv == "=" then 0
+  else
+    let a = parseTypeAtom () in
+    let _ = arrayPush argTys a in
+    parseDataEqArgs argTys
+
+buildCtorArgTypes tys i n ret =
+  if i >= n then ret
+  else
+    { k = StArrow, arg = arrayGet tys i, ret = buildCtorArgTypes tys (i + 1) n ret, row = emptyEffRowAst (), binder = "", mult = 2, implicit = 0, binderTy = arrayGet tys i }
+
+parseDataWhere exportFlag kw line name params exportCtorsKind =
   let _ = parseDataHeader params exportCtorsKind in
   let kindAst =
     if isSym ":" then
@@ -2777,20 +2936,131 @@ parseWithExpr () =
   let _ = arrayPush args thunk in
   { k = EApp, fn = h, args = args }
 
+isHandleClauseKwTok t =
+  t.tk == TkIdent && (t.tv == "fun" || t.tv == "ctl" || t.tv == "return" || t.tv == "linear" || t.tv == "final")
+
+isHandleClauseStartTok t prevT =
+  if t.tk != TkIdent then 0
+  else if t.tv == "fun" || t.tv == "return" || t.tv == "linear" || t.tv == "final" then 1
+  else if t.tv == "ctl" then
+    if prevT.tk == TkIdent && (prevT.tv == "linear" || prevT.tv == "final") then 0 else 1
+  else 0
+
+findHandleBraceIdx tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0 - 1
+    else if depth == 0 && t.tk == TkSym && t.tv == "{" then
+      let nxt = tokenAt (i + 1) in
+      if isHandleClauseKwTok nxt then i
+      else findHandleBraceIdx tokens (i + 1) n 1
+    else if t.tk == TkSym && (t.tv == "(" || t.tv == "[" || t.tv == "{") then
+      findHandleBraceIdx tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (t.tv == ")" || t.tv == "]" || t.tv == "}") then
+      findHandleBraceIdx tokens (i + 1) n (depth - 1)
+    else findHandleBraceIdx tokens (i + 1) n depth
+
+findBraceCloseFrom tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0 - 1
+    else if t.tk == TkSym && t.tv == "{" then findBraceCloseFrom tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && t.tv == "}" then
+      if depth <= 1 then i
+      else findBraceCloseFrom tokens (i + 1) n (depth - 1)
+    else findBraceCloseFrom tokens (i + 1) n depth
+
+parseHandleClauseSlice startIdx endIdx clauses retBox =
+  let savedTokens = pget 0 in
+  let savedPos = pget 1 in
+  let savedBroken = pget 2 in
+  let sub = arrayNew () in
+  let _ = copyArrayRange savedTokens startIdx endIdx sub in
+  let eofTok = mkToken TkEof 0 0 0 in
+  let _ = arrayPush sub eofTok in
+  let _ = pset 0 sub in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let _ =
+    if isKw "return" then
+      let _ = padvance () in
+      let pat = parsePatAtom () in
+      let _ = expectSym "->" in
+      let body = pExprStart () in
+      let _ = if arrayGet retBox 0 != 0 then perr "duplicate return clause in handle" else arraySet retBox 0 { pat = pat, body = body } in
+      0
+    else
+      let line = (pcur ()).tl in
+      let kind = parseHandlerKind () in
+      let op = parseQualifiedName () in
+      let pats = arrayNew () in
+      let _ = parseHandleClausePats pats in
+      let _ = expectSym "->" in
+      let body = pExprStart () in
+      let _ = arrayPush clauses { hcKind = kind, hcOp = op, hcPats = pats, hcBody = body, hcLine = line } in
+      0
+  in
+  let _ = pset 0 savedTokens in
+  let _ = pset 1 savedPos in
+  pset 2 savedBroken
+
+parseBraceHandleClauses tokens startIdx closeIdx clauses retBox =
+  let startBox = arrayNew () in
+  let _ = arrayPush startBox (0 - 1) in
+  let _ = parseBraceHandleScan tokens startIdx closeIdx 0 startBox clauses retBox in
+  0
+
+parseBraceHandleScan tokens i closeIdx depth startBox clauses retBox =
+  if i >= closeIdx then
+    let st = arrayGet startBox 0 in
+    if st >= 0 then parseHandleClauseSlice st closeIdx clauses retBox else 0
+  else
+    let t = arrayGet tokens i in
+    let prevT = if i > 0 then arrayGet tokens (i - 1) else mkToken TkEof 0 0 0 in
+    let _ =
+      if depth == 0 && isHandleClauseStartTok t prevT == 1 then
+        let st = arrayGet startBox 0 in
+        let _ = if st >= 0 then parseHandleClauseSlice st i clauses retBox else 0 in
+        arraySet startBox 0 i
+      else 0
+    in
+    let nextDepth =
+      if t.tk == TkSym && (t.tv == "(" || t.tv == "[" || t.tv == "{") then depth + 1
+      else if t.tk == TkSym && (t.tv == ")" || t.tv == "]" || t.tv == "}") then depth - 1
+      else depth
+    in
+    parseBraceHandleScan tokens (i + 1) closeIdx nextDepth startBox clauses retBox
+
 parseHandle () =
   let _ = expectKw "handle" in
-  let comp = pExprStart () in
-  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after handle expression" in
-  let _ = if (pcur ()).tk != TkIndent then perr "expected indented handler clauses" else 0 in
-  let _ = padvance () in
-  let clauses = arrayNew () in
-  let retBox = arrayNew () in
-  let _ = arrayPush retBox 0 in
-  let _ = pskipNewlines () in
-  let _ = parseHandleClauses clauses retBox in
-  let _ = if (pcur ()).tk != TkDedent then perr "unterminated handle expression" else 0 in
-  let _ = padvance () in
-  { k = EHandle, comp = comp, retClause = arrayGet retBox 0, clauses = clauses }
+  let start = pget 1 in
+  let tokens = pget 0 in
+  let braceIdx = findHandleBraceIdx tokens start (arrayLength tokens) 0 in
+  if braceIdx >= 0 then
+    let comp = parseSliceExpr start braceIdx in
+    let closeIdx = findBraceCloseFrom tokens (braceIdx + 1) (arrayLength tokens) 1 in
+    let _ = if closeIdx < 0 then perr "unterminated brace handler block" else 0 in
+    let clauses = arrayNew () in
+    let retBox = arrayNew () in
+    let _ = arrayPush retBox 0 in
+    let _ = parseBraceHandleClauses tokens (braceIdx + 1) closeIdx clauses retBox in
+    let _ = pset 1 (closeIdx + 1) in
+    { k = EHandle, comp = comp, retClause = arrayGet retBox 0, clauses = clauses }
+  else
+    let comp = pExprStart () in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after handle expression" in
+    let _ = if (pcur ()).tk != TkIndent then perr "expected indented handler clauses" else 0 in
+    let _ = padvance () in
+    let clauses = arrayNew () in
+    let retBox = arrayNew () in
+    let _ = arrayPush retBox 0 in
+    let _ = pskipNewlines () in
+    let _ = parseHandleClauses clauses retBox in
+    let _ = if (pcur ()).tk != TkDedent then perr "unterminated handle expression" else 0 in
+    let _ = padvance () in
+    { k = EHandle, comp = comp, retClause = arrayGet retBox 0, clauses = clauses }
 
 parseHandleClauses clauses retBox =
   if (pcur ()).tk == TkDedent then 0
@@ -2930,6 +3200,8 @@ makeBuiltins () =
   let _ = addBuiltin m "arrayPush" 2 RbUnit "rt_array_push" in
   let _ = addBuiltin m "arrayGet" 2 RbAny "rt_array_get" in
   let _ = addBuiltin m "arraySet" 3 RbUnit "rt_array_set" in
+  let _ = addBuiltin m "arraySetRaw" 3 RbUnit "rt_array_set" in
+  let _ = addBuiltin m "arrayClear" 1 RbUnit "rt_array_clear" in
   let _ = addBuiltin m "arrayLength" 1 RbInt "rt_array_length" in
   let _ = addBuiltin m "mapNew" 1 RbAny "rt_map_new" in
   let _ = addBuiltin m "mapSet" 3 RbUnit "rt_map_set" in
@@ -2939,6 +3211,24 @@ makeBuiltins () =
   let _ = addBuiltin m "mapKeys" 1 RbAny "rt_map_keys" in
   let _ = addBuiltin m "firstOf" 1 RbAny "rt_first" in
   let _ = addBuiltin m "secondOf" 1 RbAny "rt_second" in
+  let _ = addBuiltin m "natFromInt" 1 RbAny "rt_nat_from_int" in
+  let _ = addBuiltin m "now" 1 RbInt "rt_now" in
+  let _ = addBuiltin m "getEnv" 1 RbStr "rt_get_env" in
+  let _ = addBuiltin m "removeFile" 1 RbInt "rt_remove_file" in
+  let _ = addBuiltin m "bitAnd" 2 RbInt "rt_bit_and" in
+  let _ = addBuiltin m "bitOr" 2 RbInt "rt_bit_or" in
+  let _ = addBuiltin m "bitXor" 2 RbInt "rt_bit_xor" in
+  let _ = addBuiltin m "bitNot" 1 RbInt "rt_bit_not" in
+  let _ = addBuiltin m "bitShl" 2 RbInt "rt_bit_shl" in
+  let _ = addBuiltin m "bitShr" 2 RbInt "rt_bit_shr" in
+  let _ = addBuiltin m "natToInt" 1 RbInt "rt_nat_to_int" in
+  let _ = addBuiltin m "natAdd" 2 RbAny "rt_nat_add" in
+  let _ = addBuiltin m "natSub" 2 RbAny "rt_nat_sub" in
+  let _ = addBuiltin m "natMul" 2 RbAny "rt_nat_mul" in
+  let _ = addBuiltin m "sqrt" 1 RbAny "rt_sqrt" in
+  let _ = addBuiltin m "abs" 1 RbAny "rt_abs" in
+  let _ = addBuiltin m "floatToIntTrunc" 1 RbInt "rt_float_to_int" in
+  let _ = addBuiltin m "recReplaceValue" 3 RbAny "rt_rec_replace_value" in
   m
 
 addBuiltin m name arity result cfunc =
@@ -3309,6 +3599,24 @@ lookupSimpleCtor name =
   else if name == "Cons" && mapHas (rScopeC ()) "::" then mapGet (rScopeC ()) "::" 0
   else rFail ("constructor '" ++ name ++ "' is not in scope")
 
+findCtorIdByName name =
+  findCtorIdByNameGo name 0 (arrayLength gCtors)
+
+findCtorIdByNameGo name i n =
+  if i >= n then 0 - 1
+  else
+    let ci = arrayGet gCtors i in
+    if ci.ciName == name then ci.ciId else findCtorIdByNameGo name (i + 1) n
+
+findPreludeCtorId name =
+  findPreludeCtorIdGo name 0 (arrayLength gCtors)
+
+findPreludeCtorIdGo name i n =
+  if i >= n then 0 - 1
+  else
+    let ci = arrayGet gCtors i in
+    if ci.ciModule == "Prelude" && ci.ciName == name then ci.ciId else findPreludeCtorIdGo name (i + 1) n
+
 lookupConsCtor () = lookupSimpleCtor "Cons"
 lookupNilCtor () = lookupSimpleCtor "Nil"
 lookupUnitCtor () = lookupSimpleCtor "Unit"
@@ -3659,7 +3967,13 @@ resolveVar name scope =
   else if mapHas (rScopeOps ()) name then
     { k = ROp, op = mapGet (rScopeOps ()) name 0 }
   else if mapHas gBuiltins name then
-    { k = RBuiltin, info = mapGet gBuiltins name 0 }
+    let bi = mapGet gBuiltins name 0 in
+    if name == "now" then
+      let u = lookupUnitCtor () in
+      let args = arrayNew () in
+      let _ = arrayPush args { k = RConRef, ctor = u } in
+      { k = RApp, fn = { k = RBuiltin, info = bi }, args = args }
+    else { k = RBuiltin, info = bi }
   else rFail ("unbound name '" ++ name ++ "'")
 
 resolveValueWrapper name wrapper =
@@ -3773,22 +4087,56 @@ resolveRecordUpdateFields fields i n scope out =
     let _ = arrayPush out { fid = fid, label = f.label, val = rval } in
     resolveRecordUpdateFields fields (i + 1) n scope out
 
-resolveApp e scope =
-  let fn = resolveExpr e.fn scope in
-  let args = e.args in
-  let rargs = arrayNew () in
-  let _ = resolveExprList args 0 (arrayLength args) scope rargs in
-  if fn.k == RBuiltin then
-    let _ = if arrayLength rargs != fn.info.biArity then rFail ("builtin '" ++ fn.info.biName ++ "' expects " ++ strFromInt fn.info.biArity ++ " args") else 0 in
-    { k = RApp, fn = fn, args = rargs }
-  else if fn.k == RMethod then
-    let _ = if arrayLength rargs != fn.meth.meArity then rFail ("class method '" ++ fn.meth.meName ++ "' expects " ++ strFromInt fn.meth.meArity ++ " args") else 0 in
-    { k = RApp, fn = fn, args = rargs }
+resolvePositionalRecord tinfo args scope =
+  let fields = tinfo.tiFields in
+  let n = arrayLength fields in
+  let _ = if arrayLength args != n then rFail ("record '" ++ tinfo.tiName ++ "' expects " ++ strFromInt n ++ " positional fields, got " ++ strFromInt (arrayLength args)) else 0 in
+  let rfields = arrayNew () in
+  let _ = resolvePositionalRecordFields fields args 0 n scope rfields in
+  { k = RRecord, fields = rfields }
+
+resolvePositionalRecordFields tfields args i n scope out =
+  if i >= n then 0
   else
-    { k = RApp, fn = fn, args = rargs }
+    let label = arrayGet tfields i in
+    let val = resolveExpr (arrayGet args i) scope in
+    let _ = arrayPush out { fid = fieldId label, label = label, val = val } in
+    resolvePositionalRecordFields tfields args (i + 1) n scope out
+
+resolveApp e scope =
+  if e.fn.k == EVar && startsUpperIdent e.fn.name == 1 && hasTypeInfoName e.fn.name == 1 && (lookupTypeInfo e.fn.name).tiIsRecord == 1 then
+    resolvePositionalRecord (lookupTypeInfo e.fn.name) e.args scope
+  else
+    let fn = resolveExpr e.fn scope in
+    let args = e.args in
+    let rargs = arrayNew () in
+    let _ = resolveExprList args 0 (arrayLength args) scope rargs in
+    if fn.k == RBuiltin then
+      let _ = if arrayLength rargs != fn.info.biArity then rFail ("builtin '" ++ fn.info.biName ++ "' expects " ++ strFromInt fn.info.biArity ++ " args") else 0 in
+      { k = RApp, fn = fn, args = rargs }
+    else if fn.k == RMethod then
+      let _ = if arrayLength rargs != fn.meth.meArity then rFail ("class method '" ++ fn.meth.meName ++ "' expects " ++ strFromInt fn.meth.meArity ++ " args") else 0 in
+      { k = RApp, fn = fn, args = rargs }
+    else
+      { k = RApp, fn = fn, args = rargs }
+
+wrapHandleComp c =
+  if c.k == RLam && arrayLength c.paramIds == 1 then
+    let u = lookupUnitCtor () in
+    let args = arrayOf { k = RConRef, ctor = u } in
+    { k = RApp, fn = c, args = args }
+  else if c.k == RTopFn && c.fn.fiArity == 1 then
+    let u = lookupUnitCtor () in
+    let args = arrayOf { k = RConRef, ctor = u } in
+    { k = RApp, fn = c, args = args }
+  else if c.k == RTopVal then
+    let u = lookupUnitCtor () in
+    let args = arrayOf { k = RConRef, ctor = u } in
+    { k = RApp, fn = c, args = args }
+  else c
 
 resolveHandle e scope =
-  let comp = resolveExpr e.comp scope in
+  let comp = wrapHandleComp (resolveExpr e.comp scope) in
   let compLam = { k = RLam, paramIds = arrayNew (), body = comp, lid = freshLamId (), handler = 0 } in
   let retLam =
     if e.retClause == 0 then
@@ -4392,6 +4740,20 @@ tyNormalize ty =
     else r
   else r
 
+isIntNatTyCon ra rb =
+  if tyKind ra != TyCon || tyKind rb != TyCon then 0
+  else
+    let a = lastDottedSegment (arrayGet (tyNode ra) 1) in
+    let b = lastDottedSegment (arrayGet (tyNode rb) 1) in
+    if (a == "Int" && b == "Nat") || (a == "Nat" && b == "Int") then 1 else 0
+
+isListVecTyCon ra rb =
+  if (tyKind ra != TyCon && tyKind ra != TyTermCon) || (tyKind rb != TyCon && tyKind rb != TyTermCon) then 0
+  else
+    let a = lastDottedSegment (arrayGet (tyNode ra) 1) in
+    let b = lastDottedSegment (arrayGet (tyNode rb) 1) in
+    if a == "List" && b == "Vec" then 1 else 0
+
 tySubsume actual expected =
   let ra = tyNormalize actual in
   let rb = tyNormalize expected in
@@ -4400,6 +4762,8 @@ tySubsume actual expected =
     let ka = tyKind ra in
     let kb = tyKind rb in
     if ka == TyAny || kb == TyAny then 0
+    else if isIntNatTyCon ra rb == 1 then 0
+    else if isListVecTyCon ra rb == 1 then 0
     else if ka == TyFun && kb == TyFun then
       let na = tyNode ra in
       let nb = tyNode rb in
@@ -4419,6 +4783,8 @@ tyUnify a b =
     let ka = arrayGet na 0 in
     let kb = arrayGet nb 0 in
     if ka == TyAny || kb == TyAny then 0
+    else if isIntNatTyCon ra rb == 1 then 0
+    else if isListVecTyCon ra rb == 1 then 0
     else if ka == TyVar then
       let _ = if tyOccurs ra rb == 1 then rFail ("type error: infinite type " ++ tyToString ra ++ " ~ " ++ tyToString rb) else 0 in
       arraySet na 1 rb
@@ -4835,7 +5201,7 @@ resolveTyName name varmap =
     else primUnit ()
   else if name == "Array" then primArray ()
   else if name == "Map" then primMap ()
-  else if name == "Any" then primAny ()
+  else if name == "Any" || name == "Region" then primAny ()
   else if name == "Type" || name == "Row" then primAny ()
   else if isLowerIdent name then
     if mapHas varmap name then mapGet varmap name 0
@@ -4872,13 +5238,17 @@ resolveEffRowAst ast varmap =
 resolveEffRowNames names i n varmap labels tails =
   if i >= n then 0
   else
-    let name = arrayGet names i in
+    let rawName = arrayGet names i in
+    let name =
+      if rawName == "console" || rawName == "clock" || rawName == "env" || rawName == "fs" then "io"
+      else rawName
+    in
     let _ =
       if lookupEffectLabel name == 1 then mapSet labels name 1
       else if isLowerIdent name then
         let tv = rowVarForName name varmap in
         if rowArrayHasId tails tv == 1 then 0 else arrayPush tails tv
-      else rFail ("unknown effect '" ++ name ++ "'")
+      else rFail ("unknown effect '" ++ rawName ++ "'")
     in
     resolveEffRowNames names (i + 1) n varmap labels tails
 
@@ -4914,7 +5284,7 @@ resolveTyAst ast varmap =
     let fields = ast.fields in
     let out = mapNew () in
     let _ = resolveTyRecordFields fields 0 (arrayLength fields) varmap out in
-    tyRecordId out 0
+    tyRecordId out ast.open
   else if k == StApp then
     resolveTyApp ast.fn ast.args varmap
   else if k == StSigma then
@@ -4952,7 +5322,11 @@ resolveTyApp fn args varmap =
       let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
       if arrayLength rargs != 2 then rFail ("type-level '" ++ name ++ "' expects 2 arguments")
       else tyPlusType (arrayGet rargs 0) (arrayGet rargs 1)
-    else if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
+    else if name == "Array" || name == "Map" then
+      let rargs = arrayNew () in
+      let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
+      if name == "Array" then primArray () else primMap ()
+    else if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Any" || isLowerIdent name then
       rFail ("type '" ++ name ++ "' does not take type arguments")
     else if hasTypeInfoName name == 1 then
       let tinfo = lookupTypeInfo name in
@@ -5179,10 +5553,30 @@ buildBuiltinScheme name arity =
   else if name == "exit" then mkEffScheme (arrayOf1 (primInt ())) (primUnit ()) "io"
   else if name == "argCount" then mkEffScheme (arrayOf1 (primUnit ())) (primInt ()) "io"
   else if name == "argAt" then mkEffScheme (arrayOf1 (primInt ())) (primString ()) "io"
+  else if name == "natFromInt" then mkScheme (arrayOf1 (primInt ())) (primAny ())
+  else if name == "now" then mkEffScheme (arrayOf1 (primUnit ())) (primInt ()) "io"
+  else if name == "getEnv" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
+  else if name == "removeFile" then mkEffScheme (arrayOf1 (primString ())) (primInt ()) "io"
+  else if name == "bitAnd" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitOr" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitXor" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitNot" then mkScheme (arrayOf1 (primInt ())) (primInt ())
+  else if name == "bitShl" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitShr" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "natToInt" then mkScheme (arrayOf1 (primAny ())) (primInt ())
+  else if name == "natAdd" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "natSub" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "natMul" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "sqrt" then mkScheme (arrayOf1 (primAny ())) (primAny ())
+  else if name == "abs" then mkScheme (arrayOf1 (primAny ())) (primAny ())
+  else if name == "floatToIntTrunc" then mkScheme (arrayOf1 (primFloat ())) (primInt ())
+  else if name == "recReplaceValue" then mkScheme (arrayOf3 (primAny ()) (primAny ()) (primAny ())) (primAny ())
   else if name == "arrayNew" then mkScheme (arrayOf1 (primUnit ())) (primArray ())
   else if name == "arrayPush" then mkScheme (arrayOf2 (primArray ()) (tyFreshVar ())) (primUnit ())
   else if name == "arrayGet" then mkScheme (arrayOf2 (primArray ()) (primInt ())) (primAny ())
   else if name == "arraySet" then mkScheme (arrayOf3 (primArray ()) (primInt ()) (primAny ())) (primUnit ())
+  else if name == "arraySetRaw" then mkScheme (arrayOf3 (primArray ()) (primInt ()) (primAny ())) (primUnit ())
+  else if name == "arrayClear" then mkScheme (arrayOf1 (primArray ())) (primUnit ())
   else if name == "arrayLength" then mkScheme (arrayOf1 (primArray ())) (primInt ())
   else if name == "mapNew" then mkScheme (arrayOf1 (primUnit ())) (primMap ())
   else if name == "mapSet" then mkScheme (arrayOf3 (primMap ()) (primString ()) (primAny ())) (primUnit ())
@@ -5265,7 +5659,9 @@ tyProjField baseTy label =
 inferPat pat expected env =
   if pat.k == PWild then 0
   else if pat.k == PVar then mapSet env (strFromInt pat.id) expected
-  else if pat.k == PInt then tyUnify expected (primInt ())
+  else if pat.k == PInt then
+    if pat.v == 0 && tyIsConNamed expected "Nat" then 0
+    else tyUnify expected (primInt ())
   else if pat.k == PChar then tyUnify expected (primChar ())
   else if pat.k == PFloat then tyUnify expected (primFloat ())
   else if pat.k == PString then tyUnify expected (primString ())
@@ -5450,12 +5846,16 @@ inferMethodApp e env =
   let _ = inferMethodArgTys args argTys 0 n env in
   let firstTy = arrayGet argTys 0 in
   let key = typeKeyOf firstTy in
-  let inst = lookupInstanceFor meth.meClass key in
-  let _ = if mapHas inst.inMethods meth.meName then 0 else rFail ("instance for class '" ++ meth.meClass.clName ++ "' is missing method '" ++ meth.meName ++ "'") in
-  let wrapper = mapGet inst.inMethods meth.meName 0 in
-  let _ = arrayEnsureSet e.fn.implBox 0 wrapper in
-  let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
-  applyMethodTypes fty argTys 0 n
+  if charInString key 63 == 1 then
+    let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
+    applyMethodTypes fty argTys 0 n
+  else
+    let inst = lookupInstanceFor meth.meClass key in
+    let _ = if mapHas inst.inMethods meth.meName then 0 else rFail ("instance for class '" ++ meth.meClass.clName ++ "' is missing method '" ++ meth.meName ++ "'") in
+    let wrapper = mapGet inst.inMethods meth.meName 0 in
+    let _ = arrayEnsureSet e.fn.implBox 0 wrapper in
+    let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
+    applyMethodTypes fty argTys 0 n
 
 inferMethodArgTys args out i n env =
   if i >= n then 0
@@ -6017,6 +6417,7 @@ tyCompatible a b =
     let ka = tyKind ra in
     let kb = tyKind rb in
     if ka == TyAny || kb == TyAny || ka == TyVar || kb == TyVar then 1
+    else if isIntNatTyCon ra rb == 1 then 1
     else if ka == TyRigid || kb == TyRigid then 0
     else if ka != kb then 0
     else if ka == TyCon || ka == TyTermCon then
@@ -6091,16 +6492,22 @@ tySpecializeCtor rows cid argc i n out =
       else if p0.k == PCon && p0.cid == cid then
         let newRow = tyConcatArrays p0.args (tyTailRow row) in
         arrayPush out newRow
+      else if p0.k == PInt && p0.v == 0 && cid == findCtorIdByName "Zero" then
+        let newRow = tyTailRow row in
+        arrayPush out newRow
       else 0
     in
     tySpecializeCtor rows cid argc (i + 1) n out
 
 checkCaseExhaustive alts scrutTy =
-  let rows = arrayNew () in
-  let _ = caseAltRows alts 0 (arrayLength alts) rows in
-  let types = arrayOf1 scrutTy in
-  if tyMatrixExhaustive rows types == 1 then 0
-  else rFail "type error: non-exhaustive case pattern match"
+  let sr = tyResolve scrutTy in
+  if tyKind sr == TyAny then 0
+  else
+    let rows = arrayNew () in
+    let _ = caseAltRows alts 0 (arrayLength alts) rows in
+    let types = arrayOf1 scrutTy in
+    if tyMatrixExhaustive rows types == 1 then 0
+    else rFail "type error: non-exhaustive case pattern match"
 
 caseAltRows alts i n rows =
   if i >= n then 0
@@ -6179,8 +6586,37 @@ checkValDef name vi =
   let actual = inferExpr (arrayGet vi.viExprBox 0) (mapNew ()) in
   let _ = effPop () in
   let row = effFrameToRow f in
-  let _ = if rowSubsume row (tyEmptyRowId ()) == 1 then 0 else rFail ("type error: top-level value '" ++ name ++ "' has effects") in
-  tySubsume actual expected
+  if tyIsMainFn expected == 1 then
+    let exp = tyResolve expected in
+    let node = tyNode exp in
+    let retTy = arrayGet node 2 in
+    let expRow = arrayGet node 3 in
+    let ar = tyResolve actual in
+    if tyKind ar == TyFun then
+      tySubsume actual expected
+    else
+      let _ = tySubsume actual retTy in
+      let _ =
+        if rowSubsume row expRow == 1 then 0
+        else rFail ("type error: effect mismatch: actual {" ++ tyRowToString row ++ "}, expected {" ++ tyRowToString expRow ++ "}")
+      in
+      wrapValueLambda vi
+  else
+    let _ = if rowSubsume row (tyEmptyRowId ()) == 1 then 0 else rFail ("type error: top-level value '" ++ name ++ "' has effects") in
+    tySubsume actual expected
+
+wrapValueLambda vi =
+  let body = arrayGet vi.viExprBox 0 in
+  let pid = freshVarId () in
+  let lam = { k = RLam, paramIds = arrayOf pid, body = body, lid = freshLamId (), handler = 0 } in
+  arraySet vi.viExprBox 0 lam
+
+tyIsMainFn ty =
+  let r = tyResolve ty in
+  if tyKind r != TyFun then 0
+  else
+    let n = tyNode r in
+    if tyIsConNamed (arrayGet n 1) "Unit" then 1 else 0
 
 tcTermVar id =
   let key = strFromInt id in
@@ -6216,7 +6652,9 @@ patTermList arr i n out =
     patTermList arr (i + 1) n out
 
 collectStrictPatVars pat out =
-  if pat.k == PAs then collectStrictPatVars pat.pat out
+  if pat.k == PAs then
+    let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
+    collectStrictPatVars pat.pat out
   else if pat.k == PCon then
     let _ = patBoundIdsList pat.args out 0 (arrayLength pat.args) in
     0
@@ -6372,9 +6810,90 @@ checkTerminationClause fi clause =
   let n = arrayLength rpats in
   let smaller = arrayNew () in
   let _ = buildSmallerMaps rpats 0 n smaller in
+  let params = arrayNew () in
+  let _ = buildParamMaps rpats 0 n params in
+  let extraArr = arrayNew () in
+  let _ = collectCaseStrictVars clause.rcBody extraArr in
+  let extra = mapNew () in
+  let _ = markSmallerVars extraArr 0 (arrayLength extraArr) extra in
+  let _ = mergeExtraStrict smaller extra 0 n in
   let calls = arrayNew () in
   let _ = collectSelfCalls fi.fiId clause.rcBody calls in
-  checkRecursiveCalls fi.fiName calls smaller fi.fiArity 0 (arrayLength calls)
+  checkRecursiveCalls fi.fiName calls smaller params fi.fiArity 0 (arrayLength calls)
+
+mergeExtraStrict smaller extra i n =
+  if i >= n then 0
+  else
+    let m = arrayGet smaller i in
+    let keys = mapKeys extra in
+    let _ = markKeyStrings keys 0 (arrayLength keys) m in
+    mergeExtraStrict smaller extra (i + 1) n
+
+markKeyStrings keys i n m =
+  if i >= n then 0
+  else
+    let _ = mapSet m (arrayGet keys i) 1 in
+    markKeyStrings keys (i + 1) n m
+
+collectCaseStrictVars e out =
+  let k = e.k in
+  if k == RCase then
+    let _ = collectCaseAltVars e.alts 0 (arrayLength e.alts) out in
+    collectCaseStrictVars e.scrut out
+  else if k == RLet then
+    let _ = collectCaseStrictVars e.rhs out in
+    collectCaseStrictVars e.body out
+  else if k == RIf then
+    let _ = collectCaseStrictVars e.cond out in
+    let _ = collectCaseStrictVars e.thenE out in
+    collectCaseStrictVars e.elseE out
+  else if k == RApp then
+    let _ = collectCaseStrictVars e.fn out in
+    collectCaseStrictVarsList e.args 0 (arrayLength e.args) out
+  else if k == RLam then
+    collectCaseStrictVars e.body out
+  else if k == RRecord then
+    collectCaseStrictVarsFields e.fields 0 (arrayLength e.fields) out
+  else if k == RRecordUpdate then
+    let _ = collectCaseStrictVars e.base out in
+    collectCaseStrictVarsFields e.fields 0 (arrayLength e.fields) out
+  else if k == RProj then collectCaseStrictVars e.base out
+  else if k == RTuple then collectCaseStrictVarsList e.items 0 (arrayLength e.items) out
+  else if k == RBinOp then
+    let _ = collectCaseStrictVars e.lhs out in
+    collectCaseStrictVars e.rhs out
+  else if k == RUnOp then collectCaseStrictVars e.operand out
+  else if k == RAnnot then collectCaseStrictVars e.expr out
+  else 0
+
+collectCaseAltVars alts i n out =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let _ = collectStrictPatVars a.rpat out in
+    let _ = collectCaseStrictVars a.rbody out in
+    collectCaseAltVars alts (i + 1) n out
+
+collectCaseStrictVarsList arr i n out =
+  if i >= n then 0
+  else
+    let _ = collectCaseStrictVars (arrayGet arr i) out in
+    collectCaseStrictVarsList arr (i + 1) n out
+
+collectCaseStrictVarsFields fields i n out =
+  if i >= n then 0
+  else
+    let _ = collectCaseStrictVars (arrayGet fields i).val out in
+    collectCaseStrictVarsFields fields (i + 1) n out
+
+buildParamMaps rpats i n out =
+  if i >= n then 0
+  else
+    let m = mapNew () in
+    let vars = patBoundIds (arrayGet rpats i) in
+    let _ = markSmallerVars vars 0 (arrayLength vars) m in
+    let _ = arrayPush out m in
+    buildParamMaps rpats (i + 1) n out
 
 buildSmallerMaps rpats i n out =
   if i >= n then 0
@@ -6392,26 +6911,29 @@ markSmallerVars vars i n m =
     let _ = mapSet m (strFromInt (arrayGet vars i)) 1 in
     markSmallerVars vars (i + 1) n m
 
-checkRecursiveCalls name calls smaller arity i n =
+checkRecursiveCalls name calls smaller params arity i n =
   if i >= n then 0
   else
     let args = arrayGet calls i in
-    if callDecreases args smaller arity == 1 then
-      checkRecursiveCalls name calls smaller arity (i + 1) n
+    if callDecreases args smaller params arity == 1 then
+      checkRecursiveCalls name calls smaller params arity (i + 1) n
     else
       rFail ("termination check failed: recursive call to '" ++ name ++ "' does not structurally decrease")
 
-callDecreases args smaller arity =
+callDecreases args smaller params arity =
   let m = if arrayLength args < arity then arrayLength args else arity in
-  callDecreasesGo args smaller 0 m
+  callDecreasesGo args smaller params 0 m
 
-callDecreasesGo args smaller i n =
+callDecreasesGo args smaller params i n =
   if i >= n then 0
   else
     let a = arrayGet args i in
     let posMap = arrayGet smaller i in
+    let paramMap = arrayGet params i in
     if a.k == RVar && mapHas posMap (strFromInt a.id) then 1
-    else callDecreasesGo args smaller (i + 1) n
+    else if a.k == RBinOp && a.op == "-" && a.lhs.k == RVar && mapHas paramMap (strFromInt a.lhs.id) && a.rhs.k == RInt && a.rhs.v > 0 then 1
+    else if a.k == RBinOp && a.op == "+" && a.lhs.k == RVar && mapHas paramMap (strFromInt a.lhs.id) && a.rhs.k == RInt && a.rhs.v > 0 then 1
+    else callDecreasesGo args smaller params (i + 1) n
 
 checkFuncDef name fi =
   let scheme = schemeBoxGet fi.fiSchemeBox in
@@ -6792,6 +7314,10 @@ typeKeyOf ty =
     let parts = arrayNew () in
     let _ = typeKeyArgs args 0 (arrayLength args) parts in
     if arrayLength args == 0 then name else name ++ "(" ++ cat (joinWith parts ",") ++ ")"
+  else if k == TyRecord then
+    let fields = arrayGet (tyNode r) 1 in
+    let keys = mapKeys fields in
+    "Record(" ++ cat (joinWith keys ",") ++ ")"
   else if k == TyAny then "Any"
   else "?"
 
@@ -6801,11 +7327,18 @@ typeKeyArgs args i n out =
     let _ = arrayPush out (typeKeyOf (arrayGet args i)) in
     typeKeyArgs args (i + 1) n out
 
+instanceMethodMatch im name =
+  if im == name then 1
+  else if name == "eq" && im == "==" then 1
+  else if name == "==" && im == "eq" then 1
+  else 0
+
 filterInstanceClauses entries name i n out =
   if i >= n then 0
   else
     let e = arrayGet entries i in
-    let _ = if e.imName == name then arrayPush out { pats = e.imPats, body = e.imBody } else 0 in
+    let match = instanceMethodMatch e.imName name in
+    let _ = if match == 1 then arrayPush out { pats = e.imPats, body = e.imBody } else 0 in
     filterInstanceClauses entries name (i + 1) n out
 
 createInstanceMethod info cl inst headTy method entries =
@@ -6850,7 +7383,7 @@ createInstanceFromEntries info cl headTy entries =
   let key = cl.clName ++ "|" ++ typeKeyOf headTy in
   let _ = if charInString key 63 == 1 then rFail ("instance head for class '" ++ cl.clName ++ "' must be a concrete type, got " ++ typeKeyOf headTy) else 0 in
   let _ = if mapHas gInstances key then rFail ("duplicate instance for class '" ++ cl.clName ++ "' and type '" ++ typeKeyOf headTy ++ "'") else 0 in
-  let inst = { inClass = cl, inKey = key, inMethods = mapNew () } in
+  let inst = { inClass = cl, inKey = key, inMethods = mapNew (), inHeadTy = headTy } in
   let _ = createInstanceMethods info cl inst headTy entries 0 (arrayLength cl.clMethods) in
   mapSet gInstances key inst
 
@@ -6919,7 +7452,9 @@ resolveModule ast =
   let _ = declareLocalClasses info decls 0 (arrayLength decls) in
   let localRaw = mapNew () in
   let localRawNames = arrayNew () in
-  let _ = createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames in
+  let sigs = mapNew () in
+  let _ = collectModuleSigs decls 0 (arrayLength decls) sigs in
+  let _ = createLocalValues info clauseNames clausesMap sigExport sigs localRaw localRawNames in
   let _ = createAllInstances info decls 0 (arrayLength decls) in
   let _ = resolveLocalBodies localRawNames localRaw in
   let _ = typeCheckModule ast info in
@@ -6972,11 +7507,32 @@ collectLocalDecls decls i n info clausesMap clauseNames sigExport =
     in
     collectLocalDecls decls (i + 1) n info clausesMap clauseNames sigExport
 
-createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames =
-  let _ = createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames 0 (arrayLength clauseNames) in
+isUnitFnSig ast =
+  if ast.k != StArrow then 0
+  else if ast.implicit == 1 then 0
+  else if ast.arg.k == StUnit then 1
+  else if ast.arg.k == StName && ast.arg.name == "Unit" then 1
+  else 0
+
+clausesAsUnit cls =
+  let out = arrayNew () in
+  let _ = clausesAsUnitGo cls out 0 (arrayLength cls) in
+  out
+
+clausesAsUnitGo cls out i n =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let pats = arrayNew () in
+    let _ = arrayPush pats { k = PUnit } in
+    let _ = arrayPush out { c | pats = pats } in
+    clausesAsUnitGo cls out (i + 1) n
+
+createLocalValues info clauseNames clausesMap sigExport sigs localRaw localRawNames =
+  let _ = createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames 0 (arrayLength clauseNames) in
   0
 
-createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames i n =
+createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames i n =
   if i >= n then 0
   else
     let name = arrayGet clauseNames i in
@@ -7008,7 +7564,7 @@ createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames
         let _ = if exported == 1 then addExport info name (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
         0
     in
-    createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames (i + 1) n
+    createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames (i + 1) n
 
 checkClauseArity name cls i n arity =
   if i >= n then 0
@@ -7053,7 +7609,7 @@ resolveFuncClauses fi cls i n =
 -- Program finalize
 -- ---------------------------------------------------------------
 
--- gProgMeta slots: 0 mainKind(1 fn,2 val), 1 mainEntity, 2 True id, 3 False id, 4 Unit id
+-- gProgMeta slots: 0 mainKind(1 fn,2 val), 1 mainEntity, 2 True id, 3 False id, 4 Unit id, 5 printMainInt, 6 mainValueIsFn
 gProgMeta = arrayNew ()
 
 checkMainRowLabels keys i n =
@@ -7080,6 +7636,35 @@ checkMainProgramEffects w =
     else 0
   else 0
 
+mainValueFnFlag w =
+  if w.vk == 2 then
+    let vi = w.vobj in
+    if schemeBoxHas vi.viSchemeBox == 1 then
+      let sc = schemeBoxGet vi.viSchemeBox in
+      let r = tyResolve sc.scType in
+      if tyKind r == TyFun then 1 else 0
+    else 0
+  else 0
+
+mainPrintFlag w =
+  if w.vk == 1 then
+    let fi = w.vobj in
+    if schemeBoxHas fi.fiSchemeBox == 1 then mainSchemePrintsInt (schemeBoxGet fi.fiSchemeBox) else 0
+  else
+    let vi = w.vobj in
+    if schemeBoxHas vi.viSchemeBox == 1 then mainSchemePrintsInt (schemeBoxGet vi.viSchemeBox) else 0
+
+mainSchemePrintsInt sc =
+  let r = tyResolve sc.scType in
+  if tyKind r == TyCon then
+    if lastDottedSegment (arrayGet (tyNode r) 1) == "Int" then 1 else 0
+  else if tyKind r == TyFun then
+    let ret = tyResolve (arrayGet (tyNode r) 2) in
+    if tyKind ret == TyCon then
+      if lastDottedSegment (arrayGet (tyNode ret) 1) == "Int" then 1 else 0
+    else 0
+  else 0
+
 finalizeProgram () =
   let entryInfo =
     if mapHas gModulesInfo (entryModuleName ()) then mapGet gModulesInfo (entryModuleName ()) 0
@@ -7099,6 +7684,8 @@ finalizeProgram () =
       let _ = arrayEnsureSet gProgMeta 0 2 in
       arrayEnsureSet gProgMeta 1 vi
   in
+  let _ = arrayEnsureSet gProgMeta 5 (mainPrintFlag w) in
+  let _ = arrayEnsureSet gProgMeta 6 (mainValueFnFlag w) in
   let pinfo = mapGet gModulesInfo "Prelude" 0 in
   let pctors = pinfo.miLocalCtor in
   let _ = if mapHas pctors "True" && mapHas pctors "False" && mapHas pctors "Unit" then 0 else fail "prelude must define Unit, True, and False constructors" in
@@ -7143,6 +7730,8 @@ metaMainEntity () = arrayGet gProgMeta 1
 metaTrueId () = arrayGet gProgMeta 2
 metaFalseId () = arrayGet gProgMeta 3
 metaUnitId () = arrayGet gProgMeta 4
+metaPrintMain () = arrayGet gProgMeta 5
+metaMainValueIsFn () = arrayGet gProgMeta 6
 
 cStrLit s =
   let out = arrayNew () in
@@ -7439,7 +8028,11 @@ emitPat pat val rest =
       decl ++ emitPat pat.pat val rest
     else emitPat pat.pat val rest
   else if pat.k == PInt then
-    "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
+    if pat.v == 0 then
+      let zid = findCtorIdByName "Zero" in
+      "if ((rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) || (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt zid ++ ")) {\n" ++ rest ++ "}\n"
+    else
+      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
   else if pat.k == PChar then
     "if (rt_is_char(" ++ val ++ ") && rt_char_code(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
   else if pat.k == PFloat then
@@ -7451,11 +8044,18 @@ emitPat pat val rest =
   else if pat.k == PCon then
     let args = pat.args in
     let n = arrayLength args in
-    let temps = arrayNew () in
-    let decls = arrayNew () in
-    let _ = emitPatConFields val n temps decls in
-    let inner = if n == 0 then rest ++ "\n" else emitPats args temps rest 0 in
-    "if (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt pat.cid ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+    if pat.cid == findPreludeCtorId "Zero" then
+      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) {\n" ++ rest ++ "}\n"
+    else if pat.cid == findPreludeCtorId "Succ" then
+      let argPat = arrayGet args 0 in
+      let tp = freshTmp () in
+      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") > 0) {\nVal " ++ tp ++ " = rt_int(rt_as_int(" ++ val ++ ") - 1);\n" ++ emitPat argPat tp rest ++ "}\n"
+    else
+      let temps = arrayNew () in
+      let decls = arrayNew () in
+      let _ = emitPatConFields val n temps decls in
+      let inner = if n == 0 then rest ++ "\n" else emitPats args temps rest 0 in
+      "if (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt pat.cid ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
   else if pat.k == PTuple then
     let items = pat.items in
     let n = arrayLength items in
@@ -7571,20 +8171,31 @@ argsArrayExpr names =
 
 emitBuiltinCall info args =
   let et = emitArgsTemps args in
-  let call = info.biCfunc ++ "(" ++ joinComma et.names ++ ")" in
-  let expr =
-    if info.biResult == RbBool then "rt_retain(vn_bool(" ++ call ++ "))"
-    else if info.biResult == RbUnit then "(" ++ call ++ ", rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ "))"
-    else call
-  in
-  "({\n" ++ et.decls ++ expr ++ ";\n})"
+  if info.biName == "natFromInt" then
+    let zi = findCtorIdByName "Zero" in
+    let si = findCtorIdByName "Succ" in
+    let call = "rt_nat_from_int(" ++ joinComma et.names ++ ", " ++ strFromInt zi ++ ", " ++ strFromInt si ++ ")" in
+    "({\n" ++ et.decls ++ call ++ ";\n})"
+  else
+    let call = info.biCfunc ++ "(" ++ joinComma et.names ++ ")" in
+    let expr =
+      if info.biResult == RbBool then "rt_retain(vn_bool(" ++ call ++ "))"
+      else if info.biResult == RbUnit then "(" ++ call ++ ", rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ "))"
+      else call
+    in
+    "({\n" ++ et.decls ++ expr ++ ";\n})"
 
 emitCallTopFn fi args =
   let et = emitArgsTemps args in
-  "({\n" ++ et.decls ++ fi.fiCName ++ "(NULL, " ++ argsArrayExpr et.names ++ ");\n})"
+  "({\n" ++ et.decls ++ "rt_call_top(" ++ fi.fiCName ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n})"
 
 emitCallCtor ci args =
-  if ci.ciArity == 0 then
+  if ci.ciId == findPreludeCtorId "Zero" then
+    "rt_int((int64_t)0LL)"
+  else if ci.ciId == findPreludeCtorId "Succ" then
+    let et = emitArgsTemps args in
+    "({\n" ++ et.decls ++ "rt_int(rt_as_int(" ++ joinComma et.names ++ ") + 1);\n})"
+  else if ci.ciArity == 0 then
     "rt_retain(g_ctor_" ++ strFromInt ci.ciId ++ ")"
   else
     let et = emitArgsTemps args in
@@ -7594,7 +8205,7 @@ emitGenericCall fn args =
   let callee = emitExpr fn in
   let calleeT = freshTmp () in
   let et = emitArgsTemps args in
-  "({\nVN_OWN Val " ++ calleeT ++ " = " ++ callee ++ ";\n" ++ et.decls ++ "rt_apply(" ++ calleeT ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n})"
+  "({\nVN_OWN Val " ++ calleeT ++ " = " ++ callee ++ ";\n" ++ et.decls ++ "rt_force(rt_apply(" ++ calleeT ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ "));\n})"
 
 emitExpr e =
   if e.k == RInt then "rt_int((int64_t)" ++ strFromInt e.v ++ "LL)"
@@ -7608,7 +8219,9 @@ emitExpr e =
   else if e.k == RTopVal then e.val.viCName ++ "()"
   else if e.k == RConRef then
     let ci = e.ctor in
-    if ci.ciArity == 0 then "rt_retain(g_ctor_" ++ strFromInt ci.ciId ++ ")"
+    if ci.ciId == findPreludeCtorId "Zero" then "rt_int((int64_t)0LL)"
+    else if ci.ciId == findPreludeCtorId "Succ" then "rt_closure(rt_nat_succ_fn, 1, 0, NULL)"
+    else if ci.ciArity == 0 then "rt_retain(g_ctor_" ++ strFromInt ci.ciId ++ ")"
     else "rt_closure(fn_ctor_" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", 0, NULL)"
   else if e.k == RBuiltin then
     fail ("builtin '" ++ e.info.biName ++ "' must be applied directly")
@@ -7711,7 +8324,7 @@ emitApp e =
   if fn.k == RBuiltin then emitBuiltinCall fn.info args
   else if fn.k == RMethod then
     if arrayLength fn.implBox == 0 then
-      fail ("class method '" ++ fn.meth.meName ++ "' has no resolved instance (add a type signature to the enclosing definition)")
+      emitDynamicMethod fn.meth args
     else
       let impl = arrayGet fn.implBox 0 in
       if impl.vk == 1 then emitCallTopFn impl.vobj args
@@ -7720,6 +8333,45 @@ emitApp e =
   else if fn.k == RConRef && arrayLength args == fn.ctor.ciArity then emitCallCtor fn.ctor args
   else if fn.k == RTopFn && arrayLength args == fn.fn.fiArity then emitCallTopFn fn.fn args
   else emitGenericCall fn args
+
+emitDynamicMethod meth args =
+  let et = emitArgsTemps args in
+  let keys = mapKeys gInstances in
+  let out = arrayNew () in
+  let _ = arrayPush out ("({\n" ++ et.decls ++ "Val vn_dres = 0;\n") in
+  let _ = emitDynamicCandidates out keys 0 (arrayLength keys) meth et in
+  let _ = arrayPush out ("if (vn_dres == 0) { rt_panic(\"no instance for class " ++ meth.meClass.clName ++ "\"); }\nvn_dres;\n})") in
+  cat out
+
+emitDynamicCandidates out keys i n meth et =
+  if i >= n then 0
+  else
+    let key = arrayGet keys i in
+    let inst = mapGet gInstances key 0 in
+    let _ =
+      if inst.inClass.clName == meth.meClass.clName && mapHas inst.inMethods meth.meName then
+        if arrayLength et.names > 0 then
+          let wrapper = mapGet inst.inMethods meth.meName 0 in
+          let guard = emitTypeGuard inst.inHeadTy (arrayGet et.names 0) in
+          let _ = arrayPush out ("if (" ++ guard ++ ") { vn_dres = rt_call_top(" ++ wrapper.vobj.fiCName ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ "); }\n") in
+          0
+        else 0
+      else 0
+    in
+    emitDynamicCandidates out keys (i + 1) n meth et
+
+emitTypeGuard ty v =
+  let r = tyResolve ty in
+  let k = tyKind r in
+  if k == TyCon then
+    let name = lastDottedSegment (arrayGet (tyNode r) 1) in
+    if name == "Int" || name == "Nat" then "rt_is_int(" ++ v ++ ")"
+    else if name == "String" then "rt_is_str(" ++ v ++ ")"
+    else if name == "Float" then "rt_is_float(" ++ v ++ ")"
+    else if name == "Char" then "rt_is_char(" ++ v ++ ")"
+    else "rt_is_adt(" ++ v ++ ")"
+  else if k == TyRecord then "rt_is_rec(" ++ v ++ ")"
+  else "rt_is_adt(" ++ v ++ ")"
 
 emitCase e =
   if arrayLength e.alts == 1 && (arrayGet e.alts 0).rpat.k == PWild then
@@ -7927,17 +8579,135 @@ emitFuncsGo out i n =
     let clauses = fi.fiClauses in
     let patsList = arrayNew () in
     let bodies = arrayNew () in
-    let scruts = arrayNew () in
     let _ = emitFuncParts clauses 0 (arrayLength clauses) patsList bodies in
-    let _ = emitScrutArgs fi.fiArity 0 scruts in
-    let matchC = emitMatch scruts patsList bodies in
     let pieces = arrayNew () in
     let _ = arrayPush pieces ("static Val " ++ fi.fiCName ++ "(Val *env, Val *args) {\n") in
     let _ = arrayPush pieces "  (void)env;\n" in
-    let _ = arrayPush pieces ("  return " ++ matchC ++ ";\n") in
-    let _ = arrayPush pieces "}\n" in
+    let _ = arrayPush pieces ("  Val vn_la[" ++ strFromInt (maxArity1 fi.fiArity) ++ "];\n") in
+    let _ = arrayPush pieces "  Val vn_result = 0;\n" in
+    let _ = emitLoopArgInit pieces fi.fiArity in
+    let _ = arrayPush pieces "  args = vn_la;\n" in
+    let _ = arrayPush pieces "vn_loop_top: ;\n  {\n" in
+    let _ = emitTailMatch pieces patsList bodies fi.fiId fi.fiArity in
+    let _ = arrayPush pieces "  }\n" in
+    let _ = arrayPush pieces "vn_loop_done: ;\n" in
+    let _ = emitLoopArgRelease pieces fi.fiArity in
+    let _ = arrayPush pieces "  return vn_result;\n}\n" in
     let _ = arrayPush out (cat pieces) in
     emitFuncsGo out (i + 1) n
+
+maxArity1 n = if n < 1 then 1 else n
+
+emitLoopArgInit pieces arity =
+  if arity <= 0 then 0
+  else
+    let _ = arrayPush pieces ("  vn_la[" ++ strFromInt (arity - 1) ++ "] = rt_retain(args[" ++ strFromInt (arity - 1) ++ "]);\n") in
+    emitLoopArgInitRev pieces (arity - 1)
+
+emitLoopArgInitRev pieces arity =
+  if arity <= 0 then 0
+  else
+    let i = arity - 1 in
+    let _ = arrayPush pieces ("  vn_la[" ++ strFromInt i ++ "] = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
+    emitLoopArgInitRev pieces i
+
+emitLoopArgRelease pieces arity =
+  if arity <= 0 then 0
+  else
+    let i = arity - 1 in
+    let _ = arrayPush pieces ("  rt_release(vn_la[" ++ strFromInt i ++ "]);\n") in
+    emitLoopArgRelease pieces i
+
+emitTailMatch out patsList bodies fiId arity =
+  let temps = arrayNew () in
+  let _ = emitTailScruts out temps arity 0 in
+  let matched = freshTmp () in
+  let _ = arrayPush out ("int " ++ matched ++ " = 0;\n") in
+  let _ = emitTailMatchAlts out patsList bodies 0 (arrayLength patsList) temps matched fiId in
+  let _ = arrayPush out ("if (!" ++ matched ++ ") rt_match_fail();\n") in
+  arrayPush out "goto vn_loop_done;\n"
+
+emitTailScruts out temps arity i =
+  if i >= arity then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush out ("VN_OWN Val " ++ t ++ " = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
+    emitTailScruts out temps arity (i + 1)
+
+emitTailMatchAlts out patsList bodies i n temps matched fiId =
+  if i >= n then 0
+  else
+    let pats = arrayGet patsList i in
+    let bodyC = emitTailStmt (arrayGet bodies i) fiId in
+    let success = matched ++ " = 1;\n{\n" ++ bodyC ++ "\n}\n" in
+    let code = emitPats pats temps success 0 in
+    let _ = arrayPush out ("if (!" ++ matched ++ ") {\n" ++ code ++ "}\n") in
+    emitTailMatchAlts out patsList bodies (i + 1) n temps matched fiId
+
+emitTailStmt e fiId =
+  let k = e.k in
+  if k == RLet then
+    "{ VN_OWN Val v_" ++ strFromInt e.id ++ " = " ++ emitExpr e.rhs ++ ";\n" ++ emitTailStmt e.body fiId ++ "\n}\n"
+  else if k == RIf then
+    "{ VN_OWN Val vn_tc = " ++ emitExpr e.cond ++ ";\nif (rt_is_ctor(vn_tc, " ++ strFromInt (metaTrueId ()) ++ ")) {\n" ++ emitTailStmt e.thenE fiId ++ "\n} else {\n" ++ emitTailStmt e.elseE fiId ++ "\n}\n}\n"
+  else if k == RCase then
+    emitTailCase e fiId
+  else if k == RAnnot then
+    emitTailStmt e.expr fiId
+  else if k == RApp && e.fn.k == RTopFn && e.fn.fn.fiId == fiId && arrayLength e.args == e.fn.fn.fiArity then
+    emitTailSelfCall e
+  else if k == RApp && e.fn.k == RTopFn && arrayLength e.args == e.fn.fn.fiArity then
+    emitTailTopCall e
+  else
+    "vn_result = " ++ emitExpr e ++ ";\ngoto vn_loop_done;\n"
+
+emitTailTopCall e =
+  let et = emitArgsTemps e.args in
+  let fn = e.fn.fn in
+  "{\n" ++ et.decls ++ "vn_result = rt_tail_make(" ++ fn.fiCName ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n}\ngoto vn_loop_done;\n"
+
+emitTailSelfCall e =
+  let args = e.args in
+  let n = arrayLength args in
+  let code = arrayNew () in
+  let _ = emitTailSelfArgs code args 0 n in
+  let _ = emitTailSelfTransfer code 0 n in
+  let _ = arrayPush code "goto vn_loop_top;\n" in
+  cat code
+
+emitTailSelfArgs code args i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush code ("Val vn_ta_" ++ strFromInt i ++ " = " ++ emitExpr (arrayGet args i) ++ ";\n") in
+    emitTailSelfArgs code args (i + 1) n
+
+emitTailSelfTransfer code i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush code ("rt_release(vn_la[" ++ strFromInt i ++ "]); vn_la[" ++ strFromInt i ++ "] = vn_ta_" ++ strFromInt i ++ ";\n") in
+    emitTailSelfTransfer code (i + 1) n
+
+emitTailCase e fiId =
+  let out = arrayNew () in
+  let st = freshTmp () in
+  let matched = freshTmp () in
+  let _ = arrayPush out ("{\nVN_OWN Val " ++ st ++ " = " ++ emitExpr e.scrut ++ ";\nint " ++ matched ++ " = 0;\n") in
+  let _ = emitTailCaseAlts out e.alts 0 (arrayLength e.alts) st matched fiId in
+  let _ = arrayPush out ("if (!" ++ matched ++ ") rt_match_fail();\ngoto vn_loop_done;\n}\n") in
+  cat out
+
+emitTailCaseAlts out alts i n st matched fiId =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let pats = arrayOf a.rpat in
+    let vals = arrayOf st in
+    let bodyC = emitTailStmt a.rbody fiId in
+    let success = matched ++ " = 1;\n{\n" ++ bodyC ++ "\n}\n" in
+    let code = emitPats pats vals success 0 in
+    let _ = arrayPush out ("if (!" ++ matched ++ ") {\n" ++ code ++ "}\n") in
+    emitTailCaseAlts out alts (i + 1) n st matched fiId
 
 emitFuncParts clauses i n patsList bodies =
   if i >= n then 0
@@ -8019,6 +8789,9 @@ emitInitCtors pieces i n =
     let _ = arrayPush pieces ("  rt_register_ctor(" ++ strFromInt ci.ciId ++ ", " ++ cStrLit ci.ciName ++ ", " ++ strFromInt ci.ciArity ++ ");\n") in
     emitInitCtors pieces (i + 1) n
 
+mainPrintStmt () =
+  if metaPrintMain () == 1 then "  rt_print_main_result(vn_main_res);\n" else ""
+
 emitCMain out =
   let pieces = arrayNew () in
   let _ = arrayPush pieces "int main(int argc, char **argv) {\n" in
@@ -8031,13 +8804,20 @@ emitCMain out =
       let fi = metaMainEntity () in
       if fi.fiArity == 1 then
         let _ = arrayPush pieces ("  VN_OWN Val vn_marg = rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ ");\n") in
-        arrayPush pieces ("  Val vn_main_res = " ++ fi.fiCName ++ "(NULL, &vn_marg);\n  rt_release(vn_main_res);\n")
+        arrayPush pieces ("  Val vn_main_res = rt_call_top(" ++ fi.fiCName ++ ", 1, &vn_marg);\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
       else if fi.fiArity == 0 then
-        arrayPush pieces ("  Val vn_main_res = " ++ fi.fiCName ++ "(NULL, NULL);\n  rt_release(vn_main_res);\n")
+        arrayPush pieces ("  Val vn_main_res = rt_call_top(" ++ fi.fiCName ++ ", 0, NULL);\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
       else fail "main function arity must be 0 or 1"
     else
       let vi = metaMainEntity () in
-      arrayPush pieces ("  Val vn_main_res = " ++ vi.viCName ++ "();\n  rt_release(vn_main_res);\n")
+      if metaMainValueIsFn () == 1 then
+        let _ = arrayPush pieces ("  Val vn_mfn = " ++ vi.viCName ++ "();\n") in
+        let _ = arrayPush pieces ("  VN_OWN Val vn_marg = rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ ");\n") in
+        let _ = arrayPush pieces "  Val vn_main_res = rt_force(rt_apply(vn_mfn, 1, &vn_marg));\n" in
+        let _ = arrayPush pieces "  rt_release(vn_mfn);\n" in
+        arrayPush pieces (mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
+      else
+        arrayPush pieces ("  Val vn_main_res = " ++ vi.viCName ++ "();\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
   in
   let _ = arrayPush pieces "  return 0;\n}\n" in
   arrayPush out (cat pieces)
@@ -8093,7 +8873,7 @@ doBuild opts entry =
   let _ = if emitC != "" then writeFile emitC cSource else 0 in
   let genC = outPath ++ ".gen.c" in
   let _ = writeFile genC cSource in
-  let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath in
+  let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm" in
   let rc = system cmd in
   if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
   else 0

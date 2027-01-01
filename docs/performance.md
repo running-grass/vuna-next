@@ -28,6 +28,22 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check
 | 生成 C `seed/c/vuna-seed.c` | 1,254,649 B（~1.20 MiB） | 1,589,538 B（~1.52 MiB） | 2,042,225 B（~1.95 MiB） |
 | seed 二进制（`cc -O2`） | 437,776 B（~428 KiB） | 885,832 B（~866 KiB） | 1,093,896 B（~1.04 MiB） |
 | 测试数（正例 + 负例 + 运行时错误 + 包） | 36 | 37 | 58 |
+| B6 bench 兼容后规模 | - | - | Main 8,905 行/约 320 KiB；Prelude 514 行；`seed/c/vuna-seed.c` 2,678,302 B（~2.55 MiB）；seed 二进制 1,407,080 B（~1.34 MiB）；测试 59 |
+
+#### B6 bench 兼容层更新（在 1–8 语法补齐之后）
+
+在新增花括号 handler、多行参数/运算符续行、Unit 函数值绑定、Nat 运行时整数化、
+64 位 boxed 小整数、自/互递归尾调用、host/位运算/浮点内建以及 `lib/Base*` 短期
+兼容层后，测得（同机，`TMPDIR` 指向磁盘缓存目录）：
+
+| 场景 | 耗时 | RSS 峰值 |
+|---|---:|---:|
+| `vuna-seed emit-c bootstrap/apps/Main.vuna` | **0.52 s**（0.521–0.523） | **40 MiB**（40,976–41,016 KiB） |
+| 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c -lm` | **10.5 s**（10.510–10.565） | **389 MiB**（397,928–398,276 KiB） |
+
+`check-selfhost.sh` 通过（C 固定点一致，seed1/seed2 各 **59/59 passed**）；
+vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hkt` 的完整
+类型类/运算符重载/HKT 字典支持未实现）。
 
 观察：
 
@@ -44,4 +60,4 @@ TMPDIR=/path/on/disk ./scripts/check-selfhost.sh
 ./scripts/update-seed.sh
 ```
 
-自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）与 58/58 测试均通过。
+自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）与 59/59 测试均通过。

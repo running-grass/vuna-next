@@ -18,7 +18,10 @@
 guards 与 `(e : T)` 表达式类型标注；第九阶段加入 effect 参数、跨模块 effect 导出/导入、
 一等 `handler` 值与 `with`；第十阶段加入 `Char`/`Float` 类型、字面量、模式、内建与
 完整转义；第十一阶段加入类型别名、Sigma、等式类型/`refl`、类型层 `Plus` 归约与
-`vappend`。
+`vappend`；第十二阶段加入花括号 handler、Unit 函数值绑定、跨行参数/运算符续行、
+Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampoline、短期 `lib/Base*`
+兼容层，vuna bench 对 golden 通过 **91/93**（仅剩 `class_num` 与 `class_hkt` 的完整
+类型类/运算符重载/HKT 支持）。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
@@ -44,6 +47,7 @@ python3 tests/run.py                 # 自动构建 seed 并跑测试
 bootstrap/          自举编译器源码（Bootstrap vuna 子集）
 runtime/            最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
 prelude/            隐式导入的 Prelude
+lib/                短期 Base 兼容层（vuna lib 模块名）
 examples/           示例
 tests/              测试用例与测试运行器
 seed/c/             自举 C 产物（vuna-seed.c，提交进 git）
@@ -73,5 +77,6 @@ docs/               设计与规范文档
   与 `all`/`any`/`sum`/`product`/`lookup`；第四至十一阶段依次补齐自定义运算符/fixity、
   class/instance/deriving、命名字段构造子、括号内布局、impossible/guards/类型标注、
   effect 参数/跨模块 effect/一等 handler、Char/Float/完整转义、类型别名/Sigma/等式/
-  类型层 Plus 归约。完整 typed 编译器源码重写与后续前端/标准库细节仍在继续；编译性能
-  基线见 `docs/performance.md`
+  类型层 Plus 归约；第十二阶段补齐花括号 handler/跨行续行/64-bit 运行时/尾调用
+  trampoline 与短期 `lib/Base*` 兼容层，bench 91/93。完整 typed 编译器源码重写与后续
+  前端/标准库细节仍在继续；编译性能基线见 `docs/performance.md`

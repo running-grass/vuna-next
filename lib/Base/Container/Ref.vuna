@@ -1,0 +1,11 @@
+export type Ref a = Any
+
+export new : a -> Ref a
+new x =
+  let
+    a = arrayNew ()
+    _ = arrayPush a x
+  in a
+
+export get : Ref a -> a
+get r = arrayGet r 0

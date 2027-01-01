@@ -1,0 +1,2 @@
+-- vuna-next 临时 Base 兼容层：API 对齐 vuna 的 Base/Prelude 子集。
+export module Prelude

@@ -7,6 +7,9 @@
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <ucontext.h>
+#include <time.h>
+#include <math.h>
+#include <unistd.h>
 
 /* ------------------------------------------------------------------ */
 /* Basic helpers                                                      */
@@ -51,6 +54,8 @@ enum {
     K_CONT = 8,
     K_CHAR = 9,
     K_FLOAT = 10,
+    K_INT = 11,
+    K_TAIL = 12,
 };
 
 typedef struct {
@@ -68,6 +73,18 @@ typedef struct {
     double val;
 } FloatObj;
 
+typedef struct {
+    Obj h;
+    int64_t val;
+} IntObj;
+
+typedef struct {
+    Obj h;
+    VnFn fn;
+    uint32_t argc;
+    Val args[];
+} TailObj;
+
 static Obj *as_obj(Val v, const char *what) {
     if (v == 0 || (v & 1)) rt_panic(what);
     return (Obj *)v;
@@ -78,16 +95,28 @@ static Obj *as_obj(Val v, const char *what) {
 /* ------------------------------------------------------------------ */
 
 Val rt_int(int64_t n) {
-    return ((Val)n << 1) | 1;
+    if (n >= -(1LL << 62) && n <= (1LL << 62) - 1) {
+        return ((Val)(uint64_t)n << 1) | 1;
+    }
+    IntObj *o = (IntObj *)xcalloc(1, sizeof(IntObj));
+    o->h.kind = K_INT;
+    o->h.rc = 1;
+    o->val = n;
+    return (Val)o;
 }
 
 int rt_is_int(Val v) {
-    return (int)(v & 1);
+    if (v & 1) return 1;
+    if (v == 0 || v < 4096) return 0;
+    return ((Obj *)v)->kind == K_INT;
 }
 
 int64_t rt_as_int(Val v) {
-    if (!rt_is_int(v)) rt_panic("expected Int");
-    return ((int64_t)v) >> 1;
+    if (v & 1) return ((int64_t)v) >> 1;
+    if (v == 0 || v < 4096) rt_panic("expected Int");
+    Obj *o = (Obj *)v;
+    if (o->kind != K_INT) rt_panic("expected Int");
+    return ((IntObj *)o)->val;
 }
 
 Val rt_char_new(int32_t code) {
@@ -160,6 +189,16 @@ Val rt_int_to_float(Val i) {
 
 Val rt_float_to_int(Val f) {
     return rt_int((int64_t)rt_float_as_double(f));
+}
+
+Val rt_sqrt(Val v) {
+    double d = rt_is_float(v) ? rt_float_as_double(v) : (double)rt_as_int(v);
+    return rt_float_new(sqrt(d));
+}
+Val rt_abs(Val v) {
+    if (rt_is_float(v)) return rt_float_new(fabs(rt_float_as_double(v)));
+    int64_t x = rt_as_int(v);
+    return rt_int(x < 0 ? -x : x);
 }
 
 Val rt_str_from_float(Val f) {
@@ -474,12 +513,49 @@ Val rt_apply(Val fn, uint32_t argc, Val *argv) {
     return result;
 }
 
+Val rt_tail_make(VnFn fn, uint32_t argc, Val *args) {
+    TailObj *o = (TailObj *)xcalloc(1, sizeof(TailObj) + (size_t)argc * sizeof(Val));
+    o->h.kind = K_TAIL;
+    o->h.len = argc;
+    o->h.rc = 1;
+    o->fn = fn;
+    o->argc = argc;
+    for (uint32_t i = 0; i < argc; i++) o->args[i] = rt_retain(args[i]);
+    return (Val)o;
+}
+
+Val rt_force(Val v) {
+    while (v != 0 && !(v & 1) && ((Obj *)v)->kind == K_TAIL) {
+        TailObj *t = (TailObj *)v;
+        Val next = t->fn(NULL, t->argc ? t->args : NULL);
+        rt_release(v);
+        v = next;
+    }
+    return v;
+}
+
+Val rt_call_top(VnFn fn, uint32_t argc, Val *args) {
+    Val r = fn(NULL, argc ? args : NULL);
+    return rt_force(r);
+}
+
+Val rt_rec_replace_value(Val rec, Val oldv, Val newv) {
+    if (!rt_is_rec(rec)) rt_panic("recReplaceValue expects record");
+    RecObj *o = (RecObj *)rec;
+    for (uint32_t i = 0; i < o->h.len; i++) {
+        if (rt_eq(o->vals[i], oldv))
+            return rt_rec_set(rec, o->ids[i], newv);
+    }
+    return rt_retain(rec);
+}
+
 /* ------------------------------------------------------------------ */
 /* Equality / ordering                                                */
 /* ------------------------------------------------------------------ */
 
 int rt_eq(Val a, Val b) {
     if (a == b) return 1;
+    if (rt_is_int(a) && rt_is_int(b)) return rt_as_int(a) == rt_as_int(b);
     if (rt_is_int(a) || rt_is_int(b)) return 0;
     if (a == 0 || b == 0) return 0;
     Obj *oa = (Obj *)a;
@@ -573,33 +649,53 @@ static double rt_num_double(Val v) {
 
 Val rt_add(Val a, Val b) {
     if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) + rt_num_double(b));
-    return rt_int(rt_as_int(a) + rt_as_int(b));
+    uint64_t x = (uint64_t)rt_as_int(a), y = (uint64_t)rt_as_int(b);
+    return rt_int((int64_t)(x + y));
 }
 Val rt_sub(Val a, Val b) {
     if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) - rt_num_double(b));
-    return rt_int(rt_as_int(a) - rt_as_int(b));
+    uint64_t x = (uint64_t)rt_as_int(a), y = (uint64_t)rt_as_int(b);
+    return rt_int((int64_t)(x - y));
 }
 Val rt_mul(Val a, Val b) {
     if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) * rt_num_double(b));
-    return rt_int(rt_as_int(a) * rt_as_int(b));
+    uint64_t x = (uint64_t)rt_as_int(a), y = (uint64_t)rt_as_int(b);
+    return rt_int((int64_t)(x * y));
 }
 
 Val rt_div(Val a, Val b) {
     if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) / rt_num_double(b));
-    int64_t y = rt_as_int(b);
+    int64_t x = rt_as_int(a), y = rt_as_int(b);
     if (y == 0) rt_panic("division by zero");
-    return rt_int(rt_as_int(a) / y);
+    if (x == INT64_MIN && y == -1) return rt_int(INT64_MIN);
+    return rt_int(x / y);
 }
 
 Val rt_mod(Val a, Val b) {
-    int64_t y = rt_as_int(b);
+    int64_t x = rt_as_int(a), y = rt_as_int(b);
     if (y == 0) rt_panic("division by zero");
-    return rt_int(rt_as_int(a) % y);
+    if (x == INT64_MIN && y == -1) return rt_int(0);
+    return rt_int(x % y);
 }
 
 Val rt_neg(Val a) {
     if (rt_is_float(a)) return rt_float_new(-rt_float_as_double(a));
-    return rt_int(-rt_as_int(a));
+    return rt_int((int64_t)(0ULL - (uint64_t)rt_as_int(a)));
+}
+
+Val rt_bit_and(Val a, Val b) { return rt_int(rt_as_int(a) & rt_as_int(b)); }
+Val rt_bit_or(Val a, Val b) { return rt_int(rt_as_int(a) | rt_as_int(b)); }
+Val rt_bit_xor(Val a, Val b) { return rt_int(rt_as_int(a) ^ rt_as_int(b)); }
+Val rt_bit_not(Val a) { return rt_int(~rt_as_int(a)); }
+Val rt_bit_shl(Val a, Val b) {
+    int64_t x = rt_as_int(a), n = rt_as_int(b);
+    if (n < 0 || n >= 64) return rt_int(0);
+    return rt_int((int64_t)((uint64_t)x << n));
+}
+Val rt_bit_shr(Val a, Val b) {
+    int64_t x = rt_as_int(a), n = rt_as_int(b);
+    if (n < 0 || n >= 64) return rt_int(0);
+    return rt_int((int64_t)((uint64_t)x >> n));
 }
 
 /* ------------------------------------------------------------------ */
@@ -908,6 +1004,62 @@ int rt_file_exists(Val path) {
     return stat(p->data, &st) == 0;
 }
 
+Val rt_remove_file(Val path) {
+    StrObj *p = as_str(path);
+    return rt_int(unlink(p->data) == 0 ? 0 : 1);
+}
+
+Val rt_get_env(Val name) {
+    StrObj *n = as_str(name);
+    const char *v = getenv(n->data);
+    if (!v) v = "";
+    return rt_str_new(v, strlen(v));
+}
+
+Val rt_now(Val unit) {
+    (void)unit;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return rt_int(0);
+    return rt_int((int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec);
+}
+
+Val rt_nat_from_int(Val nval, uint32_t zeroId, uint32_t succId) {
+    (void)zeroId; (void)succId;
+    int64_t n = rt_as_int(nval);
+    if (n < 0) n = 0;
+    return rt_int(n);
+}
+
+Val rt_nat_to_int(Val n) {
+    if (rt_is_int(n)) return n;
+    return rt_int(0);
+}
+
+Val rt_nat_add(Val a, Val b) {
+    return rt_int(rt_as_int(a) + rt_as_int(b));
+}
+
+Val rt_nat_sub(Val a, Val b) {
+    int64_t x = rt_as_int(a), y = rt_as_int(b);
+    if (x <= y) return rt_int(0);
+    return rt_int(x - y);
+}
+
+Val rt_nat_mul(Val a, Val b) {
+    return rt_int(rt_as_int(a) * rt_as_int(b));
+}
+
+Val rt_nat_succ_fn(Val *env, Val *args) {
+    (void)env;
+    return rt_int(rt_as_int(args[0]) + 1);
+}
+
+void rt_print_main_result(Val v) {
+    if (rt_is_int(v)) printf("%lld", (long long)rt_as_int(v));
+    else if (rt_is_float(v)) printf("%.15g", rt_float_as_double(v));
+    else if (rt_is_str(v)) { StrObj *s = as_str(v); fwrite(s->data, 1, s->h.len, stdout); }
+}
+
 Val rt_system(Val cmd) {
     StrObj *c = as_str(cmd);
     fflush(stdout);
@@ -991,6 +1143,13 @@ void rt_array_set(Val arr, Val i, Val x) {
     if (idx < 0 || (uint64_t)idx >= a->h.len) rt_panic("arraySet out of bounds");
     rt_release(a->data[idx]);
     a->data[idx] = rt_retain(x);
+}
+
+void rt_array_clear(Val arr) {
+    if (arr == 0 || (arr & 1) || ((Obj *)arr)->kind != K_ARR) rt_panic("arrayClear expects Array");
+    ArrObj *a = (ArrObj *)arr;
+    for (uint32_t i = 0; i < a->h.len; i++) rt_release(a->data[i]);
+    a->h.len = 0;
 }
 
 Val rt_array_length(Val arr) {
@@ -1320,7 +1479,7 @@ Val rt_handle_run(Val comp, Val ret, uint32_t nops,
             h->clauses[i] = clauses[i];
         }
     }
-    size_t stackSize = 1024 * 1024;
+    size_t stackSize = 16 * 1024 * 1024;
     h->stack = (char *)xmalloc(stackSize);
     if (getcontext(&h->compCtx) != 0) rt_panic("getcontext failed");
     h->compCtx.uc_stack.ss_sp = h->stack;
@@ -1415,8 +1574,15 @@ void rt_release(Val v) {
         break;
     case K_CHAR:
     case K_FLOAT:
+    case K_INT:
         free(o);
         break;
+    case K_TAIL: {
+        TailObj *t = (TailObj *)o;
+        release_fields(t->args, t->argc);
+        free(o);
+        break;
+    }
     case K_CLOSURE: {
         ClosureObj *c = (ClosureObj *)o;
         uint32_t n = c->nenv + c->nbound;

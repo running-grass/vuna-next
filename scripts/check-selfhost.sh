@@ -13,7 +13,7 @@ trap 'rm -rf "$TMP"' EXIT
 "$SEED" emit-c bootstrap/apps/Main.vuna -o "$TMP/c1.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 cc -O2 -std=gnu11 -w -I runtime \
-  "$TMP/c1.c" runtime/vn_rt.c -o "$TMP/seed2"
+  "$TMP/c1.c" runtime/vn_rt.c -o "$TMP/seed2" -lm
 "$TMP/seed2" emit-c bootstrap/apps/Main.vuna -o "$TMP/c2.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 cmp "$TMP/c1.c" "$TMP/c2.c"

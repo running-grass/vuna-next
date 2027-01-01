@@ -465,8 +465,35 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `vappend : Vec m a -> Vec n a -> Vec (Plus m n) a`；
   - 正例 `tests/cases/28_b6_alias_sigma_eq.vuna`，负例
     `tests/errors/27_bad_refl.vuna`（`Zero = Succ Zero` 的 `refl` 被拒绝）。
-- 仍待补充的前端特性：`handle` 的 `{ ... }` 花括号语法、括号内 `handle` 布局、
-  `case` 分支 guards、完整等式消除/rewrite、通用类型层函数定义与归约等（见 B4 已知边界）。
+- **Bench 兼容与短期 `Base` 兼容层**（第十二阶段）：
+  - `handle comp { fun/ctl ... -> ... }` 花括号 handler 语法已支持；
+  - 函数值绑定 `f : () ->{r} T; f = e`（包括 `main = e` 与 thunk 式定义）按
+    body 是否为函数自动包装/别名，`main` 为 Int 结果时按 vuna 规范输出（无强制换行）；
+  - 布局扩展：多行缩进调用实参、缩进二元运算符续行、多参数 lambda 逗号
+    `\a, b => ...`；`newtype X = Ctor T`、记录位置构造 `Point 0 0`、大写记录模式
+    `Borrowed { ... }`、开放记录类型 `{ id : Int | r }`、类型中的整数字面量；
+  - 效应行参数 `{st s}` 解析、宿主效应 `console/clock/env/fs` 映射、`now`/`getEnv`/
+    `removeFile`/位运算/浮点 `sqrt`/`abs`/`floatToIntTrunc` 等内建；
+  - 运行时：Prelude `Nat` 以机器 Int 表示（`Zero=0`/`Succ n=n+1`），`natFromInt`/`natAdd`/
+    `natSub`/`natMul`/`natToInt` 内建；常态小整数仍为 tagged immediate，超出 63-bit
+    范围的 64 位结果自动装箱为 `K_INT`，保证完整的 64 位补码回绕与位运算语义；
+  - 代码生成：自递归尾调用循环化、互递归/尾调其他顶层函数经 `rt_tail_make`/
+    `rt_force` trampoline 化；`Type` 层不检查的 `Int`/`Nat` 兼容、`List` 到 `Vec`
+    的 short-term 兼容；
+  - 简短类型类补强：实例头支持记录类型、`Eq` 的 `==` 方法别名、少数无具体静态类型
+    的方法调用退化为运行时按值类型动态派发（`classes` 用例）；
+  - 新增 `lib/Base*` 短期兼容层（`Base`、`Base.Data.Bits/List/Vec`、
+    `Base.Container.Array/Map/Queue/Ref/Borrow/MutArray/MutDynArray/Arena`、
+    `Base.Effect.St`、`Base.Mut`），用 vuna-next 语法实现 vuna `Base` 的 API 子集；
+    运行 vuna bench 时用 `--root` 指向仓库根（跨包 helper 需放入 `<root>/lib/CrossPkg/`）；
+  - vuna bench 93 个程序中对 golden 通过 **91/93**；剩余 `class_num`（`Num`/`FromInt`
+    运算符方法与字面量重载、多约束）与 `class_hkt`（`Functor`/`Applicative`/`Monad`
+    父类约束、高阶 kind 与 `pure` 字典传递）尚未支持；
+  - 正例新增 `tests/cases/29_bench_compat.vuna`（花括号 handler、`newtype =`、
+    互递归尾调用、多行调用参数、`Nat` 运行时）。
+- 仍待补充的前端特性：括号内 `handle` 布局、`case` 分支 guards、完整等式消除/rewrite、
+  通用类型层函数定义与归约、完整类型类字典传递/运算符重载/HKT、vuna `vuna.toml`
+  跨包解析等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 
@@ -535,6 +562,12 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 | `arrayGet` | `Array, Int` | `a` | |
 | `arraySet` | `Array, Int, a` | `Unit` | |
 | `arrayLength` | `Array` | `Int` | |
+| `arraySetRaw` / `arrayClear` | `Array, ...` / `Array` | `Unit` | 兼容层内部可变数组原语 |
+| `natFromInt` / `natToInt` / `natAdd` / `natSub` / `natMul` | `Int` / `Nat` | `Int` / `Nat` | Nat 机器整数表示 |
+| `bitAnd` / `bitOr` / `bitXor` / `bitNot` / `bitShl` / `bitShr` | `Int...` | `Int` | 64 位位运算 |
+| `sqrt` / `abs` / `floatToIntTrunc` | 数值 | 数值/`Int` | 浮点兼容内建 |
+| `now` / `getEnv` / `removeFile` | `()` / `String` | `Int` / `String` / `Int` | host 兼容内建（io 行） |
+| `recReplaceValue` | 记录/旧值/新值 | 记录 | 兼容层借用字段替换 |
 | `mapNew` | `()` | `Map` | 可变字符串键 Map（B0 临时） |
 | `mapSet` | `Map, String, a` | `Unit` | |
 | `mapGet` | `Map, String, a` | `a` | 缺失返回默认值 |
@@ -590,7 +623,7 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
   一等 handler、无花括号 handle 语法。
 - 不支持 `Region` 运行时语义、依赖记录字段、命名参数构造子、GADT impossible
   分支语法等；穷尽检查不含默认不可达/冗余分支警告。
-- 布局限制：括号内不支持缩进块；应用不跨行；构造子多参数模式在子句参数表里
+- 布局限制：括号内不支持缩进块；跨行应用/运算符续行仅支持缩进布局；构造子多参数模式在子句参数表里
   需要括号。
 - 无自定义运算符/中缀反引号；无 `deriving` / class / instance；无命名字段构造子
   `C@{...}`；字符串插值仅 String/Int；builtin 不能裸作值。
@@ -604,4 +637,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线。后续：`handle { ... }` 与括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数与更多前端/标准库细节、编译器完整 typed 重写 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、编译器完整 typed 重写 |
