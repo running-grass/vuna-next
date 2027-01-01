@@ -523,7 +523,8 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `--split 0` 回到单文件输出；`emit-c` 不带 `-o` 时仍打印单文件 C 到 stdout；
   - `emit-c <entry> -o <dir>`（默认 8 组）输出公共 `vn_split.h` 与 `vn_0.c` …
     `vn_7.c`；`build <entry> -o <out>` 在 `<out>.gen/` 生成这些文件，后台并行调用
-    `cc -O2 -c` 后链接 `runtime/vn_rt.c`；`--split N` 可调整组数；
+    `cc -O2 -c` 后链接 `runtime/vn_rt.c`；`--split N` 可调整组数；`--runtime-obj <path>`
+    可指定预编译好的 runtime 对象（如 `vn_rt.o`），避免每个 `build` 重复编译 runtime；
   - 分组方式：对所有可达顶层函数/值按解析顺序做数量均衡的连续分组，lambda 继承所属
     顶层函数/值所在组；构造子全局/函数、`vn_init` 与 `main` 放入 group 0；公共头文件
     提供 `extern` 构造子全局、`static inline vn_bool` 与全部非 `static` 函数原型；
@@ -656,8 +657,9 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 ./scripts/build-seed.sh      # 从 seed/c/vuna-seed.c 编译 seed 二进制
 ./scripts/update-seed.sh     # 用 seed 重生成并更新 seed/c/vuna-seed.c（校验 C 固定点）
 ./scripts/check-selfhost.sh  # 自举：C 固定点 + seed1/seed2 跑全部测试
-python3 tests/run.py         # 默认自动构建 seed 并跑测试
+python3 tests/run.py         # 默认自动构建 seed 并跑测试（预编译 runtime、默认并行）
 python3 tests/run.py --compiler seed/bin/vuna-seed
+python3 tests/run.py --jobs 4 # 指定并行测试 worker 数
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.gen
@@ -667,15 +669,20 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 
 自举编译器 CLI（`bootstrap/apps/Main.vuna` 编译出来的 binary，默认构建到
 `seed/bin/vuna-seed`）：
-`build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--cc cc]`
-与 `emit-c <entry> [-o path] [--root dir] [--prelude path]`；从仓库根目录运行，
+`build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--runtime-obj path] [--cc cc] [--split N]`
+与 `emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`；从仓库根目录运行，
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
-`build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`。
+`build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`（若给出
+`--runtime-obj` 则改为链接该预编译对象）。
 默认 `--split 8` 启用粗粒度多编译单元输出：`emit-c` 将 `-o` 视为输出目录（生成
 `vn_split.h` + `vn_0.c..vn_{N-1}.c`），`build` 写入 `<out>.gen/`（若给 `--emit-c`
 则用其作为目录）并并行编译各单元；`--split 0` 输出单文件 C。`emit-c` 省略 `-o`
 时仍向 stdout 打印单文件 C；`seed/c/vuna-seed.c` 自举锚点固定使用 `--split 0`
 生成单文件 C。
+
+`tests/run.py` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，之后所有用例通过
+`--runtime-obj` 复用该对象；测试默认用 `ThreadPoolExecutor` 并行执行（默认 worker 数
+`min(8, CPU 数)`，`--jobs N` 可覆盖），并按原顺序汇总输出。
 
 ## B4 已知边界
 

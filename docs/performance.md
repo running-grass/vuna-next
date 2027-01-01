@@ -175,6 +175,34 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 `400008600000`）；`t9/classes` 运行 0.05 s。`check-selfhost.sh` 通过（单文件 C 固定点、
 默认 8 组 split C 固定点、seed1/seed2 各 **60/60 passed**）。
 
+#### 第十六阶段：0.2 正式化与测试运行器优化
+
+前端加入 `$` 应用链、`do` 块脱糖、`export module ... as` 后，自举编译器性能与此前
+基本持平：默认 8 组 `emit-c bootstrap/apps/Main.vuna` 为 **0.61–0.64 s** / RSS 约
+**37 MiB**，默认 `build` 约 **3.30 s** / RSS 约 **117 MiB**。
+
+测试运行器此前顺序执行 62 项测试，总耗时约 **20.8 s**，其中每个可运行用例约
+0.55–0.61 s，约 90% 花在重复编译 `runtime/vn_rt.c`（`cc -O2` 约 0.48 s/次）。
+现在：
+
+- 编译器 CLI 增加 `--runtime-obj <path>`，`build` 可链接预编译的 runtime 对象；
+- `tests/run.py` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，所有用例复用；
+- `tests/run.py` 增加 `--jobs N`，默认 `min(8, CPU 数)` 线程池并行执行，并按原顺序
+  汇总输出。
+
+实测（62/62 passed）：
+
+| 场景 | 耗时 |
+|---|---:|
+| 优化前 `tests/run.py` 顺序执行（每例重编 runtime） | **约 20.8 s** |
+| 优化后 `--jobs 1`（复用 runtime，串行） | **约 5.0–5.5 s** |
+| 优化后默认并行（`--jobs 8`） | **约 1.6–1.7 s** |
+| `python3 tests/run.py` 默认（含首次构建 seed 二进制） | **约 14.2 s**（主要来自 seed C 编译） |
+| `scripts/check-selfhost.sh`（固定点 + 两轮 62 项测试） | **约 33.4 s** |
+
+单个可运行用例在预编译 runtime 后由约 0.56 s 降至约 0.08 s（前端约 0.04 s +
+链接小 C 约 0.04 s）；负例仍只经过前端检查，约 0.034 s/项。
+
 ## 复现方式
 
 ```console
@@ -188,5 +216,5 @@ TMPDIR=/path/on/disk ./scripts/check-selfhost.sh
   --root bootstrap --prelude prelude/Prelude.vuna --split 4
 ```
 
-自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）、默认 8 组 split 固定点与 **60/60**
+自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）、默认 8 组 split 固定点与 **62/62**
 测试均通过。

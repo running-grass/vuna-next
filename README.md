@@ -44,7 +44,7 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 ```console
 ./scripts/build-seed.sh              # 从 seed/c/vuna-seed.c 编译 seed/bin/vuna-seed
 ./scripts/check-selfhost.sh          # 自举：C 固定点 + seed 跑全部测试
-python3 tests/run.py                 # 自动构建 seed 并跑测试
+python3 tests/run.py                 # 自动构建 seed 并跑测试（预编译 runtime、默认并行）
 ./scripts/update-seed.sh             # 源码改动后重生成并提交 seed/c/vuna-seed.c
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello

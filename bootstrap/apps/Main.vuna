@@ -7167,6 +7167,9 @@ parseCliArgs i n opts entryBox =
     else if arg == "--runtime" then
       let _ = mapSet opts "runtime" (argAt (i + 1)) in
       parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--runtime-obj" then
+      let _ = mapSet opts "runtimeObj" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
     else if arg == "--cc" then
       let _ = mapSet opts "cc" (argAt (i + 1)) in
       parseCliArgs (i + 2) n opts entryBox
@@ -7199,21 +7202,22 @@ splitObjList arr genDir i n =
     let _ = arrayPush arr (genDir ++ "/vn_" ++ strFromInt i ++ ".o ") in
     splitObjList arr genDir (i + 1) n
 
-splitBuildCommand genDir runtime cc outPath n =
+splitBuildCommand genDir runtime cc outPath n runtimeObj =
   let parts = arrayNew () in
   let _ = arrayPush parts ("rm -f " ++ genDir ++ "/vn_*.o; ") in
   let _ = splitLaunchJobs parts genDir runtime cc 0 n in
   let _ = splitWaitJobs parts 0 n in
   let objs = arrayNew () in
   let _ = splitObjList objs genDir 0 n in
-  let _ = arrayPush parts (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " " ++ cat objs ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm") in
+  let rt = if runtimeObj != "" then runtimeObj else runtime ++ "/vn_rt.c" in
+  let _ = arrayPush parts (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " " ++ cat objs ++ rt ++ " -o " ++ outPath ++ " -lm") in
   cat parts
 
-doBuildSplit opts entry outPath root prelude runtime cc =
+doBuildSplit opts entry outPath root prelude runtime cc runtimeObj =
   let emitC = optGet opts "emitC" "" in
   let genDir = if emitC != "" then emitC else outPath ++ ".gen" in
   let _ = compileToSplitDir genDir entry root prelude in
-  let cmd = splitBuildCommand genDir runtime cc outPath (splitN ()) in
+  let cmd = splitBuildCommand genDir runtime cc outPath (splitN ()) runtimeObj in
   let rc = system cmd in
   if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
   else 0
@@ -7224,15 +7228,17 @@ doBuild opts entry =
   let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
   let runtime = optGet opts "runtime" "runtime" in
   let cc = optGet opts "cc" "cc" in
+  let runtimeObj = optGet opts "runtimeObj" "" in
   if splitN () > 0 then
-    doBuildSplit opts entry outPath root prelude runtime cc
+    doBuildSplit opts entry outPath root prelude runtime cc runtimeObj
   else
     let cSource = compileToC entry root prelude in
     let emitC = optGet opts "emitC" "" in
     let _ = if emitC != "" then writeFile emitC cSource else 0 in
     let genC = outPath ++ ".gen.c" in
     let _ = writeFile genC cSource in
-    let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm" in
+    let rt = if runtimeObj != "" then runtimeObj else runtime ++ "/vn_rt.c" in
+    let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ rt ++ " -o " ++ outPath ++ " -lm" in
     let rc = system cmd in
     if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
     else 0
