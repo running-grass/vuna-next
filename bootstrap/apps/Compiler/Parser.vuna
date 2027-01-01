@@ -123,7 +123,7 @@ export isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 export isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with" || s == "return" || s == "fun" || s == "ctl" || s == "linear" || s == "final"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with" || s == "return" || s == "fun" || s == "ctl" || s == "linear" || s == "final" || s == "do"
 
 export isLowerIdent s =
   let c = strAt s 0 in
@@ -320,7 +320,8 @@ export parseRecordPatFields fields isOpen =
 -- ---------------- expression parser ----------------
 
 export baseOpPrec op =
-  if op == ">>=" then 1
+  if op == "$" then 0
+  else if op == ">>=" then 1
   else if op == "||" then 1
   else if op == "&&" then 2
   else if op == "==" || op == "!=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
@@ -340,7 +341,8 @@ export operatorPrec op =
   else 9
 
 export operatorAssoc op =
-  if op == "::" then 1
+  if op == "$" then 1
+  else if op == "::" then 1
   else if op == ">>=" then 1
   else if mapHas gFixities op then (mapGet gFixities op 0) % 4
   else 0
@@ -392,7 +394,17 @@ export pExprLoop lhs minPrec =
       let nextPrec = if operatorAssoc op == 1 then prec else prec + 1 in
       let rhs = pExpr nextPrec in
       let node =
-        if op == "::" then
+        if op == "$" then
+          if lhs.k == EApp then
+            let newArgs = arrayNew () in
+            let _ = copyArrayRange lhs.args 0 (arrayLength lhs.args) newArgs in
+            let _ = arrayPush newArgs rhs in
+            { k = EApp, fn = lhs.fn, args = newArgs }
+          else
+            let one = arrayNew () in
+            let _ = arrayPush one rhs in
+            { k = EApp, fn = lhs, args = one }
+        else if op == "::" then
           { k = ECons, head = lhs, tail = rhs }
         else if baseOpPrec op >= 0 then
           { k = EBinOp, op = (if op == "/=" then "!=" else op), lhs = lhs, rhs = rhs }
@@ -493,6 +505,7 @@ export pPrimary () =
     else if t.tv == "handle" then parseHandle ()
     else if t.tv == "handler" then parseHandlerLiteral ()
     else if t.tv == "with" then parseWithExpr ()
+    else if t.tv == "do" then parseDo ()
     else if t.tv == "impossible" then
       let _ = padvance () in
       { k = EImpossible }
@@ -572,6 +585,86 @@ export pExprTupleRest items =
 export pExprListRest items =
   let _ = arrayPush items (pExprStart ()) in
   if acceptSym "," == 1 then pExprListRest items else 0
+
+export doStmtHasBindArrow () =
+  let tokens = pget 0 in
+  doStmtHasBindArrowGo tokens (pget 1) (arrayLength tokens) 0
+
+export doStmtHasBindArrowGo tokens i n depth =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0
+    else if depth == 0 && (t.tk == TkNewline || t.tk == TkDedent) then 0
+    else if depth == 0 && t.tk == TkSym && t.tv == "<-" then 1
+    else if t.tk == TkSym && (t.tv == "(" || t.tv == "[" || t.tv == "{") then
+      doStmtHasBindArrowGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (t.tv == ")" || t.tv == "]" || t.tv == "}") then
+      if depth <= 0 then 0 else doStmtHasBindArrowGo tokens (i + 1) n (depth - 1)
+    else doStmtHasBindArrowGo tokens (i + 1) n depth
+
+export parseDo () =
+  let _ = expectKw "do" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'do'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented do block" else 0 in
+  let _ = padvance () in
+  let _ = pskipNewlines () in
+  let stmts = arrayNew () in
+  let _ = parseDoStmts stmts in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated do block" else 0 in
+  let _ = padvance () in
+  buildDoExpr stmts 0 (arrayLength stmts)
+
+export parseDoStmts stmts =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated do block"
+  else
+    if isKw "let" then
+      let _ = padvance () in
+      let b = parseLetBinding 1 in
+      let bs = arrayNew () in
+      let _ = arrayPush bs b in
+      let _ = arrayPush stmts { dsKind = 2, dsPat = { k = PWild }, dsExpr = { k = EUnit }, dsBindings = bs } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+    else if doStmtHasBindArrow () == 1 then
+      let pat = parsePat () in
+      let _ = expectSym "<-" in
+      let e = pExprStart () in
+      let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+      let _ = arrayPush stmts { dsKind = 0, dsPat = pat, dsExpr = e, dsBindings = arrayNew () } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+    else
+      let e = pExprStart () in
+      let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+      let _ = arrayPush stmts { dsKind = 1, dsPat = { k = PWild }, dsExpr = e, dsBindings = arrayNew () } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+
+export buildDoExpr stmts i n =
+  if i >= n then perr "empty do block"
+  else
+    let st = arrayGet stmts i in
+    if st.dsKind == 2 then
+      if i + 1 >= n then perr "do block must end with an expression"
+      else
+        let rest = buildDoExpr stmts (i + 1) n in
+        { k = ELet, bindings = st.dsBindings, body = rest }
+    else if i == n - 1 then
+      if st.dsKind == 1 then st.dsExpr else perr "do block must end with an expression"
+    else
+      let rest = buildDoExpr stmts (i + 1) n in
+      if st.dsKind == 0 then
+        let params = arrayNew () in
+        let _ = arrayPush params st.dsPat in
+        let lam = { k = ELam, params = params, body = rest } in
+        { k = EBinOp, op = ">>=", lhs = st.dsExpr, rhs = lam }
+      else
+        let params = arrayNew () in
+        let _ = arrayPush params { k = PWild } in
+        let lam = { k = ELam, params = params, body = rest } in
+        { k = EBinOp, op = ">>=", lhs = st.dsExpr, rhs = lam }
 
 export makeStringExpr tok =
   let parts = arrayNew () in
@@ -1897,8 +1990,9 @@ export parseTopDecl () =
       let _ = if exportFlag == 0 then perr "'module' is only valid after 'export'" else 0 in
       let _ = padvance () in
       let modname = parseQualifiedName () in
+      let alias = if acceptKw "as" == 1 then parseQualifiedName () else "" in
       let _ = expectNewlineOpt () in
-      { k = DImport, module = modname, alias = "", qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
+      { k = DImport, module = modname, alias = alias, qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
     else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
     else if kw == "record" then parseRecordDecl exportFlag t.tl
     else if kw == "effect" then parseEffect exportFlag t.tl 0

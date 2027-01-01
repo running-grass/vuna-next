@@ -4195,7 +4195,7 @@ makeTemplateBox () =
   a
 
 makeModuleInfo name path =
-  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miExpEff = mapNew (), miExpOp = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
+  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miExpEff = mapNew (), miExpOp = mapNew (), miExpMods = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
 
 pushClauseDecl clausesMap clauseNames decl =
   if mapHas clausesMap decl.name then
@@ -4635,13 +4635,31 @@ handleOneImport ast d info autoPrelude =
       else rFail ("module '" ++ d.module ++ "' was not loaded")
     in
     let entries = selectEntries minfo d.hasItems d.items in
-    let _ = if d.exportFlag == 1 then addExportEntries info entries else 0 in
+    let _ =
+      if d.exportFlag == 1 && d.exportModule == 1 && d.alias != "" then
+        mapSet info.miExpMods d.alias minfo
+      else if d.exportFlag == 1 then addExportEntries info entries
+      else 0
+    in
     let _ = if d.qualifiedOnly == 0 then bindEntries entries else 0 in
     let _ = if d.alias != "" then mapSet (rQuals ()) d.alias minfo else 0 in
     let _ = mapSet (rQuals ()) d.module minfo in
     let last = lastDottedSegment d.module in
     let _ = if mapHas (rQuals ()) last then 0 else mapSet (rQuals ()) last minfo in
+    let _ = bindSubmoduleQuals minfo in
     0
+
+bindSubmoduleQuals minfo =
+  let keys = mapKeys minfo.miExpMods in
+  let _ = bindSubmoduleQualsGo keys 0 (arrayLength keys) minfo in
+  0
+
+bindSubmoduleQualsGo keys i n minfo =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet (rQuals ()) k (mapGet minfo.miExpMods k 0) in
+    bindSubmoduleQualsGo keys (i + 1) n minfo
 
 collectLocalDecls decls i n info clausesMap clauseNames sigExport =
   if i >= n then 0
@@ -5489,6 +5507,8 @@ finalizeMethodPoly e ctx =
 exprHasConstrainedCall e =
   let k = e.k in
   if k == RTopFn then fiHasConstraints e.fn
+  else if k == RMethod then 1
+  else if k == RMethodPoly then 1
   else if k == RApp then
     let a = exprHasConstrainedCall e.fn in
     if a == 1 then 1 else exprHasConstrainedCallList e.args 0 (arrayLength e.args)
@@ -5509,8 +5529,10 @@ exprHasConstrainedCall e =
   else if k == RProj then exprHasConstrainedCall e.base
   else if k == RTuple then exprHasConstrainedCallList e.items 0 (arrayLength e.items)
   else if k == RBinOp then
-    let a = exprHasConstrainedCall e.lhs in
-    if a == 1 then 1 else exprHasConstrainedCall e.rhs
+    if e.op == ">>=" then 1
+    else
+      let a = exprHasConstrainedCall e.lhs in
+      if a == 1 then 1 else exprHasConstrainedCall e.rhs
   else if k == RUnOp then exprHasConstrainedCall e.operand
   else if k == RAnnot then exprHasConstrainedCall e.expr
   else if k == RInterp then exprHasConstrainedInterp e.parts 0 (arrayLength e.parts)
@@ -5585,13 +5607,20 @@ rewriteValueInPlace vi =
   let finalExpr = finalizeExpr res.expr ctx in
   arraySet vi.viExprBox 0 finalExpr
 
+schemeHasArityArrows ty n =
+  if n <= 0 then 1
+  else
+    let r = tyResolve ty in
+    if tyKind r != TyFun then 0
+    else schemeHasArityArrows (arrayGet (tyNode r) 2) (n - 1)
+
 monoRewriteFns i n =
   if i >= n then 0
   else
     let fi = arrayGet gFuncs i in
     let _ =
       if fiHasConstraints fi == 1 then 0
-      else if schemeBoxHas fi.fiSchemeBox == 1 && funcHasConstrainedCall fi == 1 then
+      else if schemeBoxHas fi.fiSchemeBox == 1 && schemeHasArityArrows (schemeBoxGet fi.fiSchemeBox).scType fi.fiArity == 1 && funcHasConstrainedCall fi == 1 then
         rewriteFunctionInPlace fi
       else 0
     in

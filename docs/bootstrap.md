@@ -65,6 +65,8 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
 - `import Mod as Alias` 两者都注册。
 - 可选选择性导入：`import Mod (Map(..), foo, Bar(Baz))`。
 - `export import Mod` / `export module Mod` 重导出；可用同样的选择性列表。
+- `export module Mod as Alias` 以命名空间 `Alias` 重导出 `Mod`；导入该模块的代码可用
+  `Alias.member` 访问 `Mod` 的导出项。
 - 每个模块隐式获得 `Prelude` 的全部导出。
 - 声明前加 `export` 导出；`export data T(..)` 同时导出构造子，`export data T`
   仅导出类型；`export record R` 导出记录类型；`export newtype` 同 data。
@@ -106,12 +108,17 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
     （运行时按值类型转换）。
   - 变量、构造子、限定名 `Alias.member`；字段投影 `p.field`。
   - 应用：空白并置 `f a b`；支持柯里化、部分应用、函数作为值。
-  - 运算符优先级：`||` < `&&` < 比较 `== != < <= > >=` < `::` < `++` < `+ -`
-    < `* / %` < backtick 中缀 ``x `f` y``（左结合，脱糖为 `f x y`）；一元 `-`。`==` / `!=` 是结构相等（Int / String / data /
+  - 运算符优先级：`$` < `||` < `&&` < 比较 `== != < <= > >=` < `::` < `++` < `+ -`
+    < `* / %` < backtick 中缀 ``x `f` y``（左结合，脱糖为 `f x y`）；一元 `-`。`$` 是
+    低优先级右结合应用运算符，解析时直接并入应用链（`f $ x` 等价于 `f x`，
+    `f $ g $ x` 等价于 `f (g x)`）；`==` / `!=` 是结构相等（Int / String / data /
     tuple / record）；有序比较支持 Int 与 String；`++` 是字符串拼接。
   - `if cond then a else b`；`case e of` 缩进分支 `pat => expr`。
   - `handle comp` 后接缩进 handler 子句（B3，见下文）。效应操作按名字直接调用
-    （如 `ask 1` / `get ()`），不提供 `perform` / `do` 语法。
+    （如 `ask 1` / `get ()`），不提供 `perform` 语法。
+  - `do` 块：缩进语句 `pat <- e`、表达式语句 `e`、`let x = e`，最后一条必须是表达式；
+    按 `>>=` 与 `let` 脱糖（`x <- e; rest` → `e >>= (\x => rest)`，表达式语句丢弃结果，
+    `let` 绑定进入后续语句作用域）。
   - `let`：块式 `let` 换行缩进绑定 `x = e`、局部函数 `f x = e`
     （非递归，等价于 lambda 值）以及模式绑定 `(a, b) = e`，最后 `in expr`；
     也支持行内 `let x = e in body`。绑定顺序求值。
@@ -693,4 +700,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s；第十五阶段：类型类约束/父类、运算符与整数字面量重载、HKT `TyApp`、单态化特化，Prelude 补齐 `Num`/`Ord`/`FromInt`/`Functor`/`Applicative`/`Monad` 及 `Maybe`/`List` 实例，bench 93/93、测试 60/60。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s；第十五阶段：类型类约束/父类、运算符与整数字面量重载、HKT `TyApp`、单态化特化，Prelude 补齐 `Num`/`Ord`/`FromInt`/`Functor`/`Applicative`/`Monad` 及 `Maybe`/`List` 实例，bench 93/93、测试 60/60；第十六阶段开始 0.2 正式化：加入 `$` 应用链、`do` 块与 `export module ... as`，并支持单态定义中类方法/`>>=` 的单态化重写，测试 62/62。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |

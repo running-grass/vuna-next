@@ -29,7 +29,9 @@ Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampol
 耗时/RSS 基本不变）。第十五阶段在编译器内实现类型类约束解析、运算符与整数字面量
 重载、高阶 kind（HKT）类型应用以及**按调用点具体类型特化的单态化（monomorphization）**：
 Prelude 补齐 `Eq`/`Ord`/`Num`/`FromInt`/`Show`/`Functor`/`Applicative`/`Monad`
-及 `Int`/`Maybe`/`List` 实例；vuna bench 对 golden 达到 **93/93**，测试 **60/60**。
+及 `Int`/`Maybe`/`List` 实例；vuna bench 对 golden 达到 **93/93**，测试 **62/62**。
+随后第十六阶段进入 Vuna Next 0.2 正式化：加入 `$` 低优先级右结合应用、`do` 块脱糖、
+`export module ... as` 命名空间重导出，并修复单态化对单态定义中类方法/`>>=` 的重写触发。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。

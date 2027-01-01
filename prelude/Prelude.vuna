@@ -26,6 +26,9 @@ export data Ordering(..) : Type where
   EQ : Ordering
   GT : Ordering
 
+export ($) : (a -> b) -> a -> b
+($) f x = f x
+
 export not : Bool -> Bool
 not True = False
 not False = True
