@@ -4,8 +4,8 @@
 Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无 tracing GC。
 
 **B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型，
-B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 第一阶段已完成前端语法/标准库扩充、
-编译器内部 typed ADT/record 重写与锚点切换**：
+B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已完成前端语法/标准库扩充、
+编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀和更多标准库组合子）**：
 `bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
 模块加载 / 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap
 子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
@@ -100,7 +100,7 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
   - 变量、构造子、限定名 `Alias.member`；字段投影 `p.field`。
   - 应用：空白并置 `f a b`；支持柯里化、部分应用、函数作为值。
   - 运算符优先级：`||` < `&&` < 比较 `== != < <= > >=` < `::` < `++` < `+ -`
-    < `* / %`；一元 `-`。`==` / `!=` 是结构相等（Int / String / data /
+    < `* / %` < backtick 中缀 ``x `f` y``（左结合，脱糖为 `f x y`）；一元 `-`。`==` / `!=` 是结构相等（Int / String / data /
     tuple / record）；有序比较支持 Int 与 String；`++` 是字符串拼接。
   - `if cond then a else b`；`case e of` 缩进分支 `pat => expr`。
   - `handle comp` 后接缩进 handler 子句（B3，见下文）。效应操作按名字直接调用
@@ -383,7 +383,10 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   （负例 `tests/errors/25_unterminated_triple_string.vuna`）。正例见
   `tests/cases/13_b6_syntax.vuna`。
 - **带 `'` 的标识符**：首字符仍为字母/下划线，后续允许 `'`（如 `prime'`）。
-- 仍待补充的前端特性：自定义运算符、backtick 中缀、`deriving`/class/instance、
+- **Backtick 中缀**（第二阶段）：``x `f` y`` 左结合、优先级 8（高于 `* / %`），
+  脱糖为普通应用 `f x y`；支持限定名（如 ``x `Mod.f` y``）。正例
+  `tests/cases/15_b6_backtick.vuna`。
+- 仍待补充的前端特性：自定义符号运算符、`deriving`/class/instance、
   命名构造子字段、括号内布局块等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
@@ -394,6 +397,10 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   `vzipWith`、`vfoldr`、`replicate`、`index`。
 - 列表工具：`concat`、`find`、`take`、`drop`（与已有 `map`/`filter`/`foldl`/
   `foldr`/`length`/`reverse`/`mem`/`head`/`tail`/`fst`/`snd` 一起隐式导入）。
+- 第二阶段追加：`fromMaybe`、`isJust`、`isNothing`、`mapMaybe`、`bindMaybe`、
+  `mapResult`、`bindResult`、`zip`、`zipWith`、`flatMap`、`takeWhile`、`dropWhile`、
+  `last`、`init`、`finToNat`、`vtoList`、`vfoldl`、`vzip`（正例
+  `tests/cases/16_b6_stdlib2.vuna`）。
 - 模块内本地声明仍会遮蔽 Prelude 同名声明（例如 `tests/cases/11_qtt_vec.vuna`
   自己定义 `Nat`/`Vec` 仍可编译）。
 - 正例 `tests/cases/14_b6_stdlib.vuna` 覆盖上述标准库（包括 `index`/`vzipWith`）。
@@ -405,15 +412,17 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 
 - `bootstrap/apps/Main.vuna` 内部使用 typed ADT 表示各类 kind 标签：`TokenKind`、
   `ExprKind`、`SurfaceTypeKind`、`InternalTypeKind`、`PatternKind`、`DeclKind`、
-  `ExportKind`、`BuiltinResultKind`、`ResolvedKind`；token 表示为 `record Token`
+  `ExportKind`、`BuiltinResultKind`、`ResolvedKind`；第二阶段继续把 `HandlerKind`
+  （`HkFun`/`HkCtl`/`HkLinearCtl`/`HkFinalCtl`）改为 typed ADT，并在代码生成边界
+  通过 `handlerKindToInt` 映射到运行时 ABI。token 表示为 `record Token`
   （`tk : TokenKind`, `tv : Any`, `tl : Int`, `tc : Int`），并给 `mkToken` /
-  `lpushTok` / `isContentTokenKind` / `lemit` 加上类型签名。
+  `lpushTok` / `isContentTokenKind` / `lemit` / `handlerKindToInt` 加上类型签名。
 - 这是编译器源码向 typed data/record 重写的第一步；大量 AST 节点仍以动态记录/
   数组/Map 表示、多数函数仍未签名，后续 B6 继续逐步消除 gradual `Any` 边界。
 - 自举锚点 `seed/c/vuna-seed.c` 已切换到新编译器生成的 C 固定点。由于新覆盖检查
   允许 Prelude 中的 `index`/`vzipWith`，更新锚点时先用新编译器的前一阶段产物生成
   完整 C，再由其编译自身验证固定点；之后 `scripts/check-selfhost.sh` 的 C 固定点与
-  seed1/seed2 两轮 41 个测试均通过。
+  seed1/seed2 两轮测试均通过（第二阶段后为 43 个测试）。
 
 ## 内置原语（builtins）
 
@@ -514,4 +523,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，第一阶段已完成） | 前端嵌套块注释/三引号多行字符串/`'` 标识符；Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖；编译器 kind/token typed ADT/record 重写；seed 锚点已切换到新 C 固定点。后续：完整 typed 编译器源码重写、更多前端语法与标准库 |
+| B6（进行中，已完成两阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT。后续：完整 typed 编译器源码重写、自定义运算符等更多前端语法与标准库 |

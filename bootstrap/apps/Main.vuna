@@ -62,11 +62,19 @@ data InternalTypeKind where
   TyRow : InternalTypeKind
   TyTermCon : InternalTypeKind
 
--- Effect-operation / handler constants (B3; runtime ABI uses ints)
-hkFun = 0
-hkCtl = 1
-hkLinearCtl = 2
-hkFinalCtl = 3
+-- Effect-operation / handler kinds (typed ADT; mapped to ints at runtime ABI)
+data HandlerKind where
+  HkFun : HandlerKind
+  HkCtl : HandlerKind
+  HkLinearCtl : HandlerKind
+  HkFinalCtl : HandlerKind
+
+handlerKindToInt : HandlerKind -> Int
+handlerKindToInt kind =
+  if kind == HkFun then 0
+  else if kind == HkCtl then 1
+  else if kind == HkLinearCtl then 2
+  else 3
 
 -- Pattern kinds
 data PatternKind where
@@ -661,7 +669,7 @@ makeMultiSyms () =
   a
 
 multiSyms = makeMultiSyms ()
-singleSyms = "()[]{},:=.|\\+-*/%<>@"
+singleSyms = "()[]{},:=.|\\+-*/%<>@`"
 
 findMultiSym pos =
   findMultiSymGo multiSyms pos 0 (arrayLength multiSyms)
@@ -1049,7 +1057,16 @@ pExprLoop lhs minPrec =
   if pget 2 == 1 then lhs
   else
     let t = pcur () in
-    if t.tk == TkSym && opPrec t.tv >= 0 && opPrec t.tv >= minPrec then
+    if t.tk == TkSym && t.tv == "`" && 8 >= minPrec then
+      let _ = padvance () in
+      let fname = parseQualifiedName () in
+      let _ = expectSym "`" in
+      let rhs = pExpr 9 in
+      let fnNode = { k = EVar, name = fname } in
+      let app1 = { k = EApp, fn = fnNode, args = arrayOf lhs } in
+      let node = { k = EApp, fn = app1, args = arrayOf rhs } in
+      pExprLoop node minPrec
+    else if t.tk == TkSym && opPrec t.tv >= 0 && opPrec t.tv >= minPrec then
       let op = t.tv in
       let prec = opPrec op in
       let _ = padvance () in
@@ -2026,14 +2043,14 @@ parseEffectOps ops =
     parseEffectOps ops
 
 parseHandlerKind () =
-  if acceptKw "fun" == 1 then hkFun
+  if acceptKw "fun" == 1 then HkFun
   else
     let linearFlag = if acceptKw "linear" == 1 then 1 else 0 in
     let finalFlag = if acceptKw "final" == 1 then 1 else 0 in
     if acceptKw "ctl" == 1 then
-      if linearFlag == 1 then hkLinearCtl
-      else if finalFlag == 1 then hkFinalCtl
-      else hkCtl
+      if linearFlag == 1 then HkLinearCtl
+      else if finalFlag == 1 then HkFinalCtl
+      else HkCtl
     else perr "expected fun or ctl operation clause"
 
 parseHandle () =
@@ -2841,7 +2858,7 @@ resolveHandleClauses raws i n scope clauses seen =
     let _ = if raw.hcKind != op.opKind then rFail ("handler clause kind mismatch for operation '" ++ op.opName ++ "'") else 0 in
     let _ = if mapHas seen op.opName then rFail ("duplicate handler clause for operation '" ++ op.opName ++ "'") else 0 in
     let _ = mapSet seen op.opName 1 in
-    let expectedPats = if raw.hcKind == hkFun then op.opArity else if raw.hcKind == hkCtl || raw.hcKind == hkLinearCtl then op.opArity + 1 else op.opArity in
+    let expectedPats = if raw.hcKind == HkFun then op.opArity else if raw.hcKind == HkCtl || raw.hcKind == HkLinearCtl then op.opArity + 1 else op.opArity in
     let supplied = arrayLength raw.hcPats in
     let padUnit = if supplied == expectedPats - 1 && opArgIsUnit op == 1 then 1 else 0 in
     let _ = if supplied != expectedPats && padUnit == 0 then
@@ -4471,8 +4488,8 @@ inferHandleClauses clauses i n env bTy seenOps effects outer =
     let env2 = mapCopy env in
     let _ = bindHandleArgs pids argTys 0 nargs env2 in
     let expectedTy =
-      if cl.hcKind == hkFun then parts.ret
-      else if cl.hcKind == hkCtl || cl.hcKind == hkLinearCtl then
+      if cl.hcKind == HkFun then parts.ret
+      else if cl.hcKind == HkCtl || cl.hcKind == HkLinearCtl then
         let kPid = arrayGet pids nargs in
         let kTy = tyMakeFunEff parts.ret (tyEmptyRowId ()) bTy in
         let _ = mapSet env2 (strFromInt kPid) kTy in
@@ -4485,7 +4502,7 @@ inferHandleClauses clauses i n env bTy seenOps effects outer =
     let _ = effMergeInto outer cf in
     let _ = tySubsume bodyTy expectedTy in
     let _ =
-      if cl.hcKind == hkLinearCtl then
+      if cl.hcKind == HkLinearCtl then
         let kPid = arrayGet pids nargs in
         let count = countIdUsesExpr kPid lam.body in
         if count == 1 then 0
@@ -6282,7 +6299,7 @@ emitHandleClauseParts clauses i n out ids kinds cls =
     let t = freshTmp () in
     let _ = arrayPush out ("VN_OWN Val " ++ t ++ " = " ++ emitExpr cl.hcLambda ++ ";\n") in
     let _ = arrayPush ids (strFromInt cl.hcOp.opId) in
-    let _ = arrayPush kinds (strFromInt cl.hcKind) in
+    let _ = arrayPush kinds (strFromInt (handlerKindToInt cl.hcKind)) in
     let _ = arrayPush cls t in
     emitHandleClauseParts clauses (i + 1) n out ids kinds cls
 
