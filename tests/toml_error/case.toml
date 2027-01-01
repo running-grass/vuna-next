@@ -1,0 +1,7 @@
+[case]
+name = "toml_error"
+executor = "runtime-error"
+root = "../../packages/compiler"
+entry = "../../packages/compiler/tests/TomlErrorTest.vuna"
+expected = "expected.err"
+timeout = 30

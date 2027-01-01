@@ -3,6 +3,7 @@ import Compiler.Codegen.Program
 import Compiler.Codegen.Split
 import Compiler.Core.Program
 import Compiler.Surface.Loader
+import Compiler.Tool.Test.Engine
 -- ---------------------------------------------------------------
 -- CLI
 -- ---------------------------------------------------------------
@@ -67,6 +68,31 @@ export parseCliArgsUntil i stop n opts entryBox =
       parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--split" then
       let _ = mapSet opts "split" (argAt (i + 1)) in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--only" then
+      let arr =
+        if mapHas opts "only" then mapGet opts "only" (arrayNew ())
+        else arrayNew ()
+      in
+      let _ = arrayPush arr (argAt (i + 1)) in
+      let _ = mapSet opts "only" arr in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--name" then
+      let arr =
+        if mapHas opts "name" then mapGet opts "name" (arrayNew ())
+        else arrayNew ()
+      in
+      let _ = arrayPush arr (argAt (i + 1)) in
+      let _ = mapSet opts "name" arr in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--list" then
+      let _ = mapSet opts "list" "1" in
+      parseCliArgsUntil (i + 1) stop n opts entryBox
+    else if arg == "--timeout" then
+      let _ = mapSet opts "timeout" (argAt (i + 1)) in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--compiler" then
+      let _ = mapSet opts "compiler" (argAt (i + 1)) in
       parseCliArgsUntil (i + 2) stop n opts entryBox
     else if stringStartsWith arg "--" == 1 then
       fail ("unknown option: " ++ arg)
@@ -335,14 +361,15 @@ export doRun opts entry sep n =
 
 export main () =
   let n = argCount () in
-  let _ = if n < 1 then fail "usage: vuna <check|emit-c|build|run> <path> [options]" else 0 in
+  let _ = if n < 1 then fail "usage: vuna <check|emit-c|build|run|test> <path> [options]" else 0 in
   let cmd = argAt 0 in
   let opts = mapNew () in
   let entryBox = arrayNew () in
   let _ = arrayPush entryBox "" in
   let sep = if cmd == "run" then findDoubleDash 1 n else n in
   let _ = parseCliArgsUntil 1 sep n opts entryBox in
-  let entry = arrayGet entryBox 0 in
+  let rawEntry = arrayGet entryBox 0 in
+  let entry = if rawEntry == "" && cmd == "test" then "tests" else rawEntry in
   let _ = if entry == "" then fail "missing entry file" else 0 in
   let splitCount = strToInt (optGet opts "split" "8") in
   let _ = if splitCount < 0 then fail "--split requires a non-negative integer" else 0 in
@@ -351,5 +378,6 @@ export main () =
   else if cmd == "run" then doRun opts entry sep n
   else if cmd == "build" then doBuild opts entry
   else if cmd == "emit-c" then doEmitC opts entry
+  else if cmd == "test" then runTestCommand opts entry
   else fail ("unknown command: " ++ cmd)
 

@@ -1,7 +1,8 @@
 """Check compiler package layering and module import DAG.
 
 Rules (dependencies flow downward):
-  Apps.Main -> Base / Surface / Core / Codegen
+  Apps.Main -> Base / Surface / Core / Codegen / Tool
+  Tool      -> Base / Surface / Tool
   Codegen   -> Base / Core / Codegen
   Core      -> Base / Surface / Core
   Surface   -> Base / Surface
@@ -26,7 +27,8 @@ LAYERS = {
     "Surface": {"Base", "Surface"},
     "Core": {"Base", "Surface", "Core"},
     "Codegen": {"Base", "Core", "Codegen"},
-    "App": {"Base", "Surface", "Core", "Codegen", "App"},
+    "Tool": {"Base", "Surface", "Tool"},
+    "App": {"Base", "Surface", "Core", "Codegen", "Tool", "App"},
 }
 
 
@@ -120,6 +122,6 @@ def check_layers() -> int:
         counts[layer] += 1
     print(
         "compiler layers ok: "
-        + ", ".join(f"{k}={counts[k]}" for k in ("Base", "Surface", "Core", "Codegen", "App"))
+        + ", ".join(f"{k}={counts[k]}" for k in ("Base", "Surface", "Core", "Codegen", "Tool", "App"))
     )
     return 0

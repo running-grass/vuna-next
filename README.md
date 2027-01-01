@@ -58,20 +58,23 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 ## 目录
 
 ```text
-packages/compiler/            自举编译器包（单包，内部四层）
+packages/compiler/            自举编译器包（单包，内部分层）
   vuna.toml                   [package] name = "compiler"
   apps/Main.vuna              编译器入口 / CLI（Apps.Main）
   lib/Compiler/Base/          Util / Ids（通用工具、诊断、ID 计数）
-  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader
+  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader / Toml
   lib/Compiler/Core/          core IR、类型/效应/QTT、Resolve、Infer、ModuleCheck /
                               ModuleResolve、Program、Specialize 等
   lib/Compiler/Codegen/       Common / Split / Dce / FreeVars / Lambdas / Emit / Program
+  lib/Compiler/Tool/Test/     case.toml 发现 / 执行 / 断言 / 报告
 runtime/                      最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
 prelude/                      隐式导入的 Prelude
 lib/                          短期 Base 兼容层（vuna lib 模块名）
 examples/                     示例
-tests/                        测试用例与测试运行器
-packages/compiler/tests/     包内测试预留目录
+tests/                        声明式 case.toml 测试夹具与 golden/错误输出
+  toml/                       编译器 TOML 解析器正例测试
+  toml_error/                 TOML 解析错误诊断测试
+packages/compiler/tests/     编译器模块级测试程序（如 TomlTest / TomlErrorTest）
 seed/c/                       自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
 scripts/                      仓库管理 CLI scripts/vn.py + 共享实现 scripts/vnlib/
 docs/                         设计与规范文档（见 docs/architecture.md）

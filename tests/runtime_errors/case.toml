@@ -1,0 +1,9 @@
+# Programs that must compile and fail at runtime with the expected message.
+[case]
+name = "runtime_errors"
+
+[family]
+executor = "runtime-error"
+entry = "${case_name}.vuna"
+expected = "${case_name}.err"
+timeout = 30

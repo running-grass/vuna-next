@@ -1,0 +1,6 @@
+[case]
+name = "demo"
+executor = "package"
+entry = "apps/Main.vuna"
+expected = "expected.out"
+timeout = 30

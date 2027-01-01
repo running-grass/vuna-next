@@ -8,7 +8,7 @@ B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已
 编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀、`where` 局部绑定、
 字面量扩展和更多标准库组合子）**：
 `packages/compiler/apps/Main.vuna` 及其 `packages/compiler/lib/Compiler/` 下的模块
-（`Base` / `Surface` / `Core` / `Codegen` 四层，详见 `docs/architecture.md`）是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 /
+（`Base` / `Surface` / `Core` / `Codegen` / `Tool` 分层，详见 `docs/architecture.md`）是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 /
 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap 子集
 并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
 已从仓库删除（git 历史保留），当前唯一编译器实现是 `packages/compiler/apps/Main.vuna`。
@@ -29,15 +29,16 @@ packages/compiler/            自举编译器包
   vuna.toml                  包清单（当前 [package] name = "compiler"）
   apps/Main.vuna             编译器入口 / CLI（Apps.Main）
   lib/Compiler/Base/         通用工具 / 诊断 / fresh ID 计数
-  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader
+  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader / Toml
   lib/Compiler/Core/         core IR / Types / Effects / Resolve / Infer / ModuleCheck / ModuleResolve / Program / Specialize
   lib/Compiler/Codegen/      Dce / FreeVars / Lambdas / Emit / Program / Split / Common
-  tests/                     包内测试预留目录
+  lib/Compiler/Tool/Test/    case.toml manifest / 发现 / 执行 / 报告
+  tests/                     编译器模块级测试程序（如 TomlTest / TomlErrorTest）
 runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
 lib/Base/Compat.vuna      短期 Base 兼容层公共 helper（Base.* 重导出）
 examples/                 hello 等示例
-tests/                    测试用例与测试运行器（由 scripts/vn.py test 驱动；默认构建 seed 并测试）
+tests/                    声明式 case.toml 夹具与 golden/错误输出（由 scripts/vn.py test 驱动）
 seed/c/                   当前编译器生成的 8 组 split C（vn_split.h + vn_0..vn_7.c，提交进 git）
 seed/bin/                 本地编译出的 seed 二进制（gitignore）
 scripts/                  仓库管理 CLI vn.py（build-seed / check-selfhost / update-seed / compile-split-c / test / check-layers / perf）与共享实现 vnlib/
@@ -675,9 +676,14 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 ./scripts/vn.py build-seed      # 从 seed/c 8 组切片并行编译 seed 二进制
 ./scripts/vn.py update-seed     # 用 seed 重生成并更新 seed/c 8 组切片（校验 C 固定点）
 ./scripts/vn.py check-selfhost  # 自举：C 固定点 + seed1/seed2 跑全部测试
-./scripts/vn.py test            # 默认自动构建 seed 并跑测试（预编译 runtime、默认并行）
+./scripts/vn.py test            # 自动构建 seed 并跑测试（native `test` 命令、预编译 runtime、默认并行）
 ./scripts/vn.py test --compiler seed/bin/vuna-seed
 ./scripts/vn.py test --jobs 4   # 指定并行测试 worker 数
+
+./seed/bin/vuna-seed test tests                 # 声明式 case.toml 测试（顺序）
+./seed/bin/vuna-seed test tests --list          # 列出发现的用例
+./seed/bin/vuna-seed test tests --only errors/  # 按用例名子串过滤
+./seed/bin/vuna-seed test tests --name demo     # 精确选择一个用例
 
 ./seed/bin/vuna-seed check examples/hello.vuna
 ./seed/bin/vuna-seed check packages/compiler --root packages/compiler
@@ -695,8 +701,17 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 `check <file|dir> [--root dir] [--prelude path]`、
 `run <entry> [-- args...] [build options]`、
 `build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--runtime-obj path] [--cc cc] [--split N]`
-与 `emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`；从仓库根目录运行，
+`emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`
+与 `test <dir|case.toml> [--only substr] [--name id] [--list] [--timeout secs] [--compiler path] [build options]`；
+从仓库根目录运行，
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
+`test` 扫描目录下的 `case.toml`（单 case 或 `[family]` 模板）并执行声明式用例：
+`check` / `check-error` 只做类型/效应检查（负例不生成 C、不调用 `cc`），
+`build-error` 检查构建期失败，`emit-c` 检查 C 生成，`run` / `package` 构建并运行比对
+stdout，`runtime-error` 构建成功后检查运行期错误；`--list` 只列出用例名，
+`--only` 按子串过滤，`--name` 精确匹配（供并行 runner 分片）。
+`case.toml` 支持 `[case]` 单用例与 `[family]` 模板（`${case_name}` 展开），
+`[family].overrides` 可按成员名覆盖执行器；清单解析复用 `Compiler.Surface.Toml`。
 `check` 是类似 lint 的文件级检查：单文件只检查该文件，目录递归扫描所有 `.vuna` 文件；
 不区分入口/包，不要求 `main` 或 `vuna.toml`，只跑了 load / resolve /
 类型效应 QTT 检查，不生成 C、不调用 `cc`。被 import 的依赖模块也会加载并一起检查，
@@ -713,8 +728,10 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 `scripts/vn.py update-seed` 校验。
 
 `scripts/vn.py test` 启动时预编译一次 `runtime/vn_rt.c` 为 `vn_rt.o`，之后所有用例通过
-`--runtime-obj` 复用该对象；测试默认用 `ThreadPoolExecutor` 并行执行（默认 worker 数
-`min(8, CPU 数)`，`--jobs N` 可覆盖），并按原顺序汇总输出。
+`--runtime-obj` 复用该对象。测试由编译器内建 `test` 命令按 `case.toml` 发现与断言；
+Python 包装层先用 `--list` 取得用例名，再用 `ThreadPoolExecutor` + `--name` 并行执行
+（默认 worker 数 `min(8, CPU 数)`，`--jobs N` 可覆盖），并按原顺序汇总输出；
+`--jobs 1` 则直接单进程运行 `test tests`。
 
 ## B4 已知边界
 

@@ -1,0 +1,356 @@
+-- | Declarative case.toml manifest parsing for `vuna test`.
+
+import Compiler.Base.Util
+import Compiler.Surface.Toml
+
+export data Executor(..) where
+  ExRun : Executor
+  ExCheck : Executor
+  ExCheckError : Executor
+  ExBuildError : Executor
+  ExEmitC : Executor
+  ExRuntimeError : Executor
+  ExPackage : Executor
+
+export manifestExecutorName ex =
+  case ex of
+    ExRun => "run"
+    ExCheck => "check"
+    ExCheckError => "check-error"
+    ExBuildError => "build-error"
+    ExEmitC => "emit-c"
+    ExRuntimeError => "runtime-error"
+    ExPackage => "package"
+
+export parseExecutor name =
+  if name == "run" then ExRun
+  else if name == "check" then ExCheck
+  else if name == "check-error" then ExCheckError
+  else if name == "build-error" then ExBuildError
+  else if name == "emit-c" then ExEmitC
+  else if name == "runtime-error" then ExRuntimeError
+  else if name == "package" then ExPackage
+  else fail ("unknown test executor: " ++ name)
+
+export record TestManifest where
+  tmDir : String
+  tmName : String
+  tmExecutor : Executor
+  tmEntry : String
+  tmExpected : String
+  tmArgs : Any
+  tmArgsFile : String
+  tmTimeout : Int
+  tmRoot : String
+  tmOverrides : Any
+  tmIsFamily : Bool
+  tmLine : Int
+
+export parentDirOf path =
+  let n = strLength path in
+  let idx = lastSlash path 0 n (-1) in
+  if idx < 0 then "."
+  else if idx == 0 then "/"
+  else strSubstring 0 idx path
+
+export lastSlash path i n last =
+  if i >= n then last
+  else if strAt path i == 47 then lastSlash path (i + 1) n i
+  else lastSlash path (i + 1) n last
+
+export joinPath dir rel =
+  if strLength rel > 0 && strAt rel 0 == 47 then rel
+  else if dir == "" || dir == "." then rel
+  else dir ++ "/" ++ rel
+
+export fileLine file line msg =
+  fail (file ++ ":" ++ strFromInt line ++ ": test manifest: " ++ msg)
+
+export caseKeyAllowed key =
+  key == "name" || key == "executor" || key == "entry" || key == "expected" || key == "args" || key == "args_file" || key == "timeout" || key == "root"
+
+export familyKeyAllowed key =
+  key == "executor" || key == "entry" || key == "expected" || key == "args_file" || key == "timeout" || key == "root" || key == "overrides"
+
+export validateManifestEntries file doc =
+  validateEntriesGo file doc 0 (arrayLength doc)
+
+export validateEntriesGo file doc i n =
+  if i >= n then 0
+  else
+    let e = arrayGet doc i in
+    let sec = e.teSection in
+    let _ =
+      if arrayLength sec != 1 then
+        fileLine file e.teLine ("unknown section [" ++ tomlSectionText e ++ "]")
+      else
+        let name = arrayGet sec 0 in
+        if name == "case" then
+          if caseKeyAllowed e.teKey then 0
+          else fileLine file e.teLine ("unknown key `" ++ e.teKey ++ "` in [case]")
+        else if name == "family" then
+          if familyKeyAllowed e.teKey then 0
+          else fileLine file e.teLine ("unknown key `" ++ e.teKey ++ "` in [family]")
+        else
+          fileLine file e.teLine ("unknown section [" ++ name ++ "]")
+    in
+    validateEntriesGo file doc (i + 1) n
+
+export hasFamilySection doc =
+  hasFamilyGo doc 0 (arrayLength doc)
+
+export hasFamilyGo doc i n =
+  if i >= n then False
+  else
+    let sec = (arrayGet doc i).teSection in
+    if arrayLength sec == 1 && arrayGet sec 0 == "family" then True
+    else hasFamilyGo doc (i + 1) n
+
+export getStrOpt file doc sec key =
+  case tomlLookup1 doc sec key of
+    Nothing => Nothing
+    Just e =>
+      case e.teValue of
+        TStr s => Just s
+        _ => fileLine file e.teLine ("expected string for `" ++ key ++ "`")
+
+export getIntOpt file doc sec key =
+  case tomlLookup1 doc sec key of
+    Nothing => Nothing
+    Just e =>
+      case e.teValue of
+        TInt n => Just n
+        _ => fileLine file e.teLine ("expected integer for `" ++ key ++ "`")
+
+export getArgsOpt file doc sec key =
+  case tomlLookup1 doc sec key of
+    Nothing => Nothing
+    Just e =>
+      case e.teValue of
+        TArr arr => Just (parseStrArray file e.teLine arr)
+        _ => fileLine file e.teLine ("expected string array for `" ++ key ++ "`")
+
+export getOverridesOpt file doc sec key =
+  case tomlLookup1 doc sec key of
+    Nothing => Nothing
+    Just e =>
+      case e.teValue of
+        TTab arr => Just arr
+        _ => fileLine file e.teLine ("expected inline table for `" ++ key ++ "`")
+
+export overrideExecutor md member =
+  overrideGo md.tmOverrides md.tmExecutor member 0 (arrayLength md.tmOverrides)
+
+export overrideGo pairs defaultExec member i n =
+  if i >= n then defaultExec
+  else
+    let p = arrayGet pairs i in
+    if p.ttKey == member then
+      case p.ttValue of
+        TStr s => parseExecutor s
+        _ => defaultExec
+    else overrideGo pairs defaultExec member (i + 1) n
+
+export parseStrArray file line arr =
+  let out = arrayNew () in
+  let _ = parseStrArrayGo file line arr 0 (arrayLength arr) out in
+  out
+
+export parseStrArrayGo file line arr i n out =
+  if i >= n then 0
+  else
+    let v = arrayGet arr i in
+    let _ =
+      case v of
+        TStr s => arrayPush out s
+        _ => fileLine file line "array elements must be strings"
+    in
+    parseStrArrayGo file line arr (i + 1) n out
+
+export parseManifestFile path =
+  let text = readFile path in
+  let doc = parseToml path text in
+  let _ = validateManifestEntries path doc in
+  let dir = parentDirOf path in
+  let isFamily = hasFamilySection doc in
+  let nameOpt = getStrOpt path doc "case" "name" in
+  let name =
+    case nameOpt of
+      Just s => s
+      Nothing => fileLine path 1 "missing [case].name"
+  in
+  let line =
+    case tomlLookup1 doc "case" "name" of
+      Nothing => 1
+      Just e => e.teLine
+  in
+  if isFamily then
+    parseFamily path doc dir name line
+  else
+    parseSingle path doc dir name line
+
+export parseSingle path doc dir name line =
+  let execTextOpt = getStrOpt path doc "case" "executor" in
+  let execText =
+    case execTextOpt of
+      Just s => s
+      Nothing => fileLine path line "missing [case].executor"
+  in
+  let executor = parseExecutor execText in
+  let entryOpt = getStrOpt path doc "case" "entry" in
+  let entry =
+    case entryOpt of
+      Just s => s
+      Nothing =>
+        if executor == ExPackage then "apps/Main.vuna"
+        else fileLine path line "missing [case].entry"
+  in
+  let expected =
+    case getStrOpt path doc "case" "expected" of
+      Just s => s
+      Nothing => ""
+  in
+  let args =
+    case getArgsOpt path doc "case" "args" of
+      Just arr => arr
+      Nothing => arrayNew ()
+  in
+  let argsFile =
+    case getStrOpt path doc "case" "args_file" of
+      Just s => s
+      Nothing => ""
+  in
+  let timeout =
+    case getIntOpt path doc "case" "timeout" of
+      Just n => n
+      Nothing => 60
+  in
+  let root =
+    case getStrOpt path doc "case" "root" of
+      Just s => s
+      Nothing => ""
+  in
+  TestManifest dir name executor entry expected args argsFile timeout root (arrayNew ()) False line
+
+export rejectFamilyOnly path doc =
+  let _ = checkAbsentCaseKey path doc "executor" in
+  let _ = checkAbsentCaseKey path doc "entry" in
+  let _ = checkAbsentCaseKey path doc "expected" in
+  let _ = checkAbsentCaseKey path doc "args" in
+  let _ = checkAbsentCaseKey path doc "args_file" in
+  let _ = checkAbsentCaseKey path doc "timeout" in
+  let _ = checkAbsentCaseKey path doc "root" in
+  0
+
+export checkAbsentCaseKey path doc key =
+  case tomlLookup1 doc "case" key of
+    Nothing => 0
+    Just e => fileLine path e.teLine ("`" ++ key ++ "` belongs in [family] when [family] is present")
+
+export parseFamily path doc dir name line =
+  let _ = rejectFamilyOnly path doc in
+  let execTextOpt = getStrOpt path doc "family" "executor" in
+  let execText =
+    case execTextOpt of
+      Just s => s
+      Nothing => fileLine path line "missing [family].executor"
+  in
+  let executor = parseExecutor execText in
+  let entryOpt = getStrOpt path doc "family" "entry" in
+  let entry =
+    case entryOpt of
+      Just s => s
+      Nothing => fileLine path line "missing [family].entry"
+  in
+  let expected =
+    case getStrOpt path doc "family" "expected" of
+      Just s => s
+      Nothing => ""
+  in
+  let argsFile =
+    case getStrOpt path doc "family" "args_file" of
+      Just s => s
+      Nothing => ""
+  in
+  let timeout =
+    case getIntOpt path doc "family" "timeout" of
+      Just n => n
+      Nothing => 60
+  in
+  let root =
+    case getStrOpt path doc "family" "root" of
+      Just s => s
+      Nothing => ""
+  in
+  let overrides =
+    case getOverridesOpt path doc "family" "overrides" of
+      Just arr => arr
+      Nothing => arrayNew ()
+  in
+  TestManifest dir name executor entry expected (arrayNew ()) argsFile timeout root overrides True line
+
+export replaceCaseName text member =
+  let pattern = "$" ++ "{case_name}" in
+  let out = arrayNew () in
+  let _ = replaceCaseNameGo text pattern member 0 (strLength text) out in
+  cat out
+
+export replaceCaseNameGo text pattern member i n out =
+  if i >= n then 0
+  else if startsWithAt text i pattern == 1 then
+    let _ = arrayPush out member in
+    replaceCaseNameGo text pattern member (i + strLength pattern) n out
+  else
+    let ch = strAt text i in
+    let _ = arrayPush out (strFromCode ch) in
+    replaceCaseNameGo text pattern member (i + 1) n out
+
+export expandMember md member =
+  let entry = replaceCaseName md.tmEntry member in
+  let expected =
+    if md.tmExpected == "" then "" else replaceCaseName md.tmExpected member
+  in
+  let argsFile =
+    if md.tmArgsFile == "" then "" else replaceCaseName md.tmArgsFile member
+  in
+  let caseName = md.tmName ++ "/" ++ member in
+  let line = md.tmLine in
+  let executor = overrideExecutor md member in
+  TestManifest md.tmDir caseName executor entry expected (arrayNew ()) argsFile md.tmTimeout md.tmRoot md.tmOverrides False line
+
+export splitWhitespace text =
+  let out = arrayNew () in
+  let _ = splitWhitespaceGo text 0 (strLength text) out in
+  out
+
+export splitWhitespaceGo text i n out =
+  let _ = skipSpaceText text i n in
+  let start = skipSpaceIndex text i n in
+  if start >= n then 0
+  else
+    let endIdx = tokenEnd text start n in
+    let _ = arrayPush out (strSubstring start (endIdx - start) text) in
+    splitWhitespaceGo text endIdx n out
+
+export skipSpaceText text i n = skipSpaceIndex text i n
+
+export skipSpaceIndex text i n =
+  if i >= n then i
+  else
+    let ch = strAt text i in
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 then skipSpaceIndex text (i + 1) n
+    else i
+
+export tokenEnd text i n =
+  if i >= n then i
+  else
+    let ch = strAt text i in
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 then i
+    else tokenEnd text (i + 1) n
+
+export readArgsFile path =
+  if path == "" then arrayNew ()
+  else if fileExists path then
+    splitWhitespace (readFile path)
+  else
+    arrayNew ()
