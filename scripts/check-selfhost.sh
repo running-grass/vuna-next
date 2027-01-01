@@ -18,5 +18,13 @@ cc -O2 -std=gnu11 -w -I runtime \
   --root bootstrap --prelude prelude/Prelude.vuna
 cmp "$TMP/c1.c" "$TMP/c2.c"
 echo "self-compile C fixed point: ok"
+"$TMP/seed2" build bootstrap/apps/Main.vuna -o "$TMP/seed_split" \
+  --root bootstrap --prelude prelude/Prelude.vuna --split 4
+"$TMP/seed_split" emit-c bootstrap/apps/Main.vuna --split 4 \
+  -o "$TMP/split2" --root bootstrap --prelude prelude/Prelude.vuna
+for f in vn_split.h vn_0.c vn_1.c vn_2.c vn_3.c; do
+  cmp "$TMP/seed_split.gen/$f" "$TMP/split2/$f"
+done
+echo "self-compile split C fixed point (4 groups): ok"
 python3 tests/run.py --compiler "$SEED"
 python3 tests/run.py --compiler "$TMP/seed2"

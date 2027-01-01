@@ -4575,6 +4575,37 @@ metaUnitId () = arrayGet gProgMeta 4
 metaPrintMain () = arrayGet gProgMeta 5
 metaMainValueIsFn () = arrayGet gProgMeta 6
 
+-- ---------------- coarse C unit split config ----------------
+
+-- gSplitCfg slots: 0 splitN, 1 headerBuf, 2 unitBufs, 3 collectGroup
+makeSplitCfg () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a 0 in
+  a
+
+gSplitCfg = makeSplitCfg ()
+splitN () = arrayGet gSplitCfg 0
+setSplitN n = arraySet gSplitCfg 0 n
+splitHeaderBuf () = arrayGet gSplitCfg 1
+splitUnitBufs () = arrayGet gSplitCfg 2
+setSplitBuffers h us =
+  let _ = arraySet gSplitCfg 1 h in
+  arraySet gSplitCfg 2 us
+collectGroup () = arrayGet gSplitCfg 3
+setCollectGroup g = arraySet gSplitCfg 3 g
+
+gSplitFnGroups = arrayNew ()
+gSplitValGroups = arrayNew ()
+
+splitMax1 n = if n < 1 then 1 else n
+splitClampGroup g n = if g < 0 then 0 else if g >= n then n - 1 else g
+splitFlagGet arr id = if id < arrayLength arr then arrayGet arr id else 0
+splitFnGroup fi = splitFlagGet gSplitFnGroups fi.fiId
+splitValGroup vi = splitFlagGet gSplitValGroups vi.viId
+
 -- ---------------- reachability / dead code pruning ----------------
 
 makeReach () =
@@ -4756,6 +4787,51 @@ computeReachability () =
   let _ = arraySet gReach 5 0 in
   let _ = if metaMainKind () == 1 then markReachFn (metaMainEntity ()) else markReachVal (metaMainEntity ()) in
   drainReachAll ()
+
+countReachFns i n acc =
+  if i >= n then acc
+  else if isReachFn (arrayGet gFuncs i).fiId == 1 then countReachFns (i + 1) n (acc + 1)
+  else countReachFns (i + 1) n acc
+
+countReachVals i n acc =
+  if i >= n then acc
+  else if isReachVal (arrayGet gVals i).viId == 1 then countReachVals (i + 1) n (acc + 1)
+  else countReachVals (i + 1) n acc
+
+assignSplitFnGroups i n idx chunk groups =
+  if i >= n then idx
+  else
+    let fi = arrayGet gFuncs i in
+    if isReachFn fi.fiId != 1 then assignSplitFnGroups (i + 1) n idx chunk groups
+    else
+      let g = splitClampGroup (idx / chunk) groups in
+      let _ = arrayEnsureSet gSplitFnGroups fi.fiId 0 in
+      let _ = arraySet gSplitFnGroups fi.fiId g in
+      assignSplitFnGroups (i + 1) n (idx + 1) chunk groups
+
+assignSplitValGroups i n idx chunk groups =
+  if i >= n then idx
+  else
+    let vi = arrayGet gVals i in
+    if isReachVal vi.viId != 1 then assignSplitValGroups (i + 1) n idx chunk groups
+    else
+      let g = splitClampGroup (idx / chunk) groups in
+      let _ = arrayEnsureSet gSplitValGroups vi.viId 0 in
+      let _ = arraySet gSplitValGroups vi.viId g in
+      assignSplitValGroups (i + 1) n (idx + 1) chunk groups
+
+prepareSplitGroups () =
+  let _ = arrayClear gSplitFnGroups in
+  let _ = arrayClear gSplitValGroups in
+  let rf = countReachFns 0 (arrayLength gFuncs) 0 in
+  let rv = countReachVals 0 (arrayLength gVals) 0 in
+  let total = rf + rv in
+  if total <= 0 then 0
+  else
+    let n = splitMax1 (splitN ()) in
+    let chunk = (total + n - 1) / n in
+    let _ = assignSplitFnGroups 0 (arrayLength gFuncs) 0 chunk n in
+    assignSplitValGroups 0 (arrayLength gVals) rf chunk n
 
 cStrLit s =
   let out = arrayNew () in
@@ -4943,6 +5019,7 @@ collectOverFuncs fiIdx n =
     let fi = arrayGet gFuncs fiIdx in
     let _ =
       if isReachFn fi.fiId == 1 then
+        let _ = setCollectGroup (if splitN () > 0 then splitFnGroup fi else 0) in
         let cls = fi.fiClauses in
         collectOverClauses cls 0 (arrayLength cls)
       else 0
@@ -4959,13 +5036,16 @@ collectOverVals viIdx n =
   if viIdx >= n then 0
   else
     let vi = arrayGet gVals viIdx in
-    let _ = if isReachVal vi.viId == 1 then collectExpr (arrayGet vi.viExprBox 0) else 0 in
+    let _ = if isReachVal vi.viId == 1 then
+      let _ = setCollectGroup (if splitN () > 0 then splitValGroup vi else 0) in
+      collectExpr (arrayGet vi.viExprBox 0)
+    else 0 in
     collectOverVals (viIdx + 1) n
 
 collectExpr e =
   let _ =
     if e.k == RLam then
-      let job = { ljLid = e.lid, ljParams = e.paramIds, ljBody = e.body, ljFree = freeIdsOf e, ljCName = "fn_lam_" ++ strFromInt e.lid } in
+      let job = { ljLid = e.lid, ljParams = e.paramIds, ljBody = e.body, ljFree = freeIdsOf e, ljCName = "fn_lam_" ++ strFromInt e.lid, ljGroup = collectGroup () } in
       arrayEnsureSet (cgJobs ()) e.lid job
     else 0
   in
@@ -5517,7 +5597,11 @@ emitBinOp e =
 
 generateProgramC () =
   let _ = computeReachability () in
+  let _ = if splitN () > 0 then prepareSplitGroups () else 0 in
   let _ = collectLambdas () in
+  if splitN () > 0 then generateSplitC () else generateSingleC ()
+
+generateSingleC () =
   let out = arrayNew () in
   let _ = arrayPush out "#include \"vn_rt.h\"\n#include <stdint.h>\n#include <stddef.h>\n\n" in
   let _ = emitCtorGlobals out in
@@ -5532,6 +5616,50 @@ generateProgramC () =
   let _ = emitCMain out in
   cat out
 
+defStorage () = if splitN () > 0 then "" else "static "
+
+emitTarget out group =
+  if splitN () > 0 then
+    arrayGet (splitUnitBufs ()) (splitClampGroup group (splitMax1 (splitN ())))
+  else out
+
+fillGroupBuffers units i n =
+  if i >= n then 0
+  else
+    let buf = arrayNew () in
+    let _ = arrayPush buf "#include \"vn_split.h\"\n\n" in
+    let _ = arrayPush units buf in
+    fillGroupBuffers units (i + 1) n
+
+copyUnitTexts units i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (cat (arrayGet units i)) in
+    copyUnitTexts units (i + 1) n out
+
+generateSplitC () =
+  let n = splitMax1 (splitN ()) in
+  let header = arrayNew () in
+  let units = arrayNew () in
+  let _ = setSplitBuffers header units in
+  let _ = fillGroupBuffers units 0 n in
+  let _ = arrayPush header "#ifndef VN_SPLIT_H\n#define VN_SPLIT_H\n#include \"vn_rt.h\"\n#include <stdint.h>\n#include <stddef.h>\n\n" in
+  let _ = emitCtorExterns header in
+  let _ = arrayPush header ("static inline Val vn_bool(int b) {\n  return b ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n}\n\n") in
+  let _ = emitPrototypes header in
+  let _ = arrayPush header "\n#endif\n" in
+  let _ = emitCtorDefs (arrayGet units 0) in
+  let gen = arrayNew () in
+  let _ = emitCtorFns gen in
+  let _ = emitFuncs gen in
+  let _ = emitVals gen in
+  let _ = emitLambdas gen in
+  let _ = emitInit (arrayGet units 0) in
+  let _ = emitCMain (arrayGet units 0) in
+  let texts = arrayNew () in
+  let _ = copyUnitTexts units 0 n texts in
+  { header = cat header, units = texts }
+
 emitCtorGlobals out =
   let _ = emitCtorGlobalsGo out 0 (arrayLength gCtors) in
   0
@@ -5543,6 +5671,28 @@ emitCtorGlobalsGo out i n =
     let _ = arrayPush out ("static Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
     emitCtorGlobalsGo out (i + 1) n
 
+emitCtorExterns out =
+  let _ = emitCtorExternsGo out 0 (arrayLength gCtors) in
+  0
+
+emitCtorExternsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("extern Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorExternsGo out (i + 1) n
+
+emitCtorDefs out =
+  let _ = emitCtorDefsGo out 0 (arrayLength gCtors) in
+  0
+
+emitCtorDefsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorDefsGo out (i + 1) n
+
 emitPrototypes out =
   let _ = emitFuncProtos out 0 (arrayLength gFuncs) in
   let _ = emitValProtos out 0 (arrayLength gVals) in
@@ -5553,14 +5703,14 @@ emitFuncProtos out i n =
   if i >= n then 0
   else
     let fi = arrayGet gFuncs i in
-    let _ = if isReachFn fi.fiId == 1 then arrayPush out ("static Val " ++ fi.fiCName ++ "(Val *env, Val *args);\n") else 0 in
+    let _ = if isReachFn fi.fiId == 1 then arrayPush out (defStorage () ++ "Val " ++ fi.fiCName ++ "(Val *env, Val *args);\n") else 0 in
     emitFuncProtos out (i + 1) n
 
 emitValProtos out i n =
   if i >= n then 0
   else
     let vi = arrayGet gVals i in
-    let _ = if isReachVal vi.viId == 1 then arrayPush out ("static Val " ++ vi.viCName ++ "(void);\n") else 0 in
+    let _ = if isReachVal vi.viId == 1 then arrayPush out (defStorage () ++ "Val " ++ vi.viCName ++ "(void);\n") else 0 in
     emitValProtos out (i + 1) n
 
 emitCtorProtos out i n =
@@ -5568,7 +5718,7 @@ emitCtorProtos out i n =
   else
     let ci = arrayGet gCtors i in
     let _ = if ci.ciArity > 0 then
-      arrayPush out ("static Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args);\n")
+      arrayPush out (defStorage () ++ "Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args);\n")
     else 0 in
     emitCtorProtos out (i + 1) n
 
@@ -5578,7 +5728,7 @@ emitLamProtos out i n =
     let _ =
       if isReachLam i == 1 then
         let job = arrayGet (cgJobs ()) i in
-        arrayPush out ("static Val " ++ job.ljCName ++ "(Val *env, Val *args);\n")
+        arrayPush out (defStorage () ++ "Val " ++ job.ljCName ++ "(Val *env, Val *args);\n")
       else 0
     in
     emitLamProtos out (i + 1) n
@@ -5593,11 +5743,11 @@ emitCtorFnsGo out i n =
     let ci = arrayGet gCtors i in
     let _ = if ci.ciArity > 0 then
       let pieces = arrayNew () in
-      let _ = arrayPush pieces ("static Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args) {\n") in
+      let _ = arrayPush pieces (defStorage () ++ "Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args) {\n") in
       let _ = arrayPush pieces "  (void)env;\n" in
       let _ = arrayPush pieces ("  return rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", args);\n") in
       let _ = arrayPush pieces "}\n" in
-      arrayPush out (cat pieces)
+      arrayPush (emitTarget out 0) (cat pieces)
     else 0 in
     emitCtorFnsGo out (i + 1) n
 
@@ -5616,7 +5766,7 @@ emitFuncsGo out i n =
     let bodies = arrayNew () in
     let _ = emitFuncParts clauses 0 (arrayLength clauses) patsList bodies in
     let pieces = arrayNew () in
-    let _ = arrayPush pieces ("static Val " ++ fi.fiCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ fi.fiCName ++ "(Val *env, Val *args) {\n") in
     let _ = arrayPush pieces "  (void)env;\n" in
     let _ = arrayPush pieces ("  Val vn_la[" ++ strFromInt (maxArity1 fi.fiArity) ++ "];\n") in
     let _ = arrayPush pieces "  Val vn_result = 0;\n" in
@@ -5628,7 +5778,7 @@ emitFuncsGo out i n =
     let _ = arrayPush pieces "vn_loop_done: ;\n" in
     let _ = emitLoopArgRelease pieces fi.fiArity in
     let _ = arrayPush pieces "  return vn_result;\n}\n" in
-    let _ = arrayPush out (cat pieces) in
+    let _ = arrayPush (emitTarget out (splitFnGroup fi)) (cat pieces) in
     emitFuncsGo out (i + 1) n
 
 maxArity1 n = if n < 1 then 1 else n
@@ -5770,12 +5920,12 @@ emitValsGo out i n =
     let vi = arrayGet gVals i in
     let expr = emitExpr (arrayGet vi.viExprBox 0) in
     let pieces = arrayNew () in
-    let _ = arrayPush pieces ("static Val " ++ vi.viCName ++ "(void) {\n") in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ vi.viCName ++ "(void) {\n") in
     let _ = arrayPush pieces "  static Val cell = 0;\n" in
     let _ = arrayPush pieces "  if (cell == 0) {\n" in
     let _ = arrayPush pieces ("    cell = " ++ expr ++ ";\n") in
     let _ = arrayPush pieces "  }\n  return rt_retain(cell);\n}\n" in
-    let _ = arrayPush out (cat pieces) in
+    let _ = arrayPush (emitTarget out (splitValGroup vi)) (cat pieces) in
     emitValsGo out (i + 1) n
 
 emitLambdas out =
@@ -5789,14 +5939,14 @@ emitLambdasGo out i n =
   else
     let job = arrayGet (cgJobs ()) i in
     let pieces = arrayNew () in
-    let _ = arrayPush pieces ("static Val " ++ job.ljCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ job.ljCName ++ "(Val *env, Val *args) {\n") in
     let _ = arrayPush pieces "  (void)env; (void)args;\n" in
     let _ = emitLamEnvInit pieces job.ljFree 0 (arrayLength job.ljFree) in
     let _ = emitLamArgInit pieces job.ljParams 0 (arrayLength job.ljParams) in
     let body = emitExpr job.ljBody in
     let _ = arrayPush pieces ("  return " ++ body ++ ";\n") in
     let _ = arrayPush pieces "}\n" in
-    let _ = arrayPush out (cat pieces) in
+    let _ = arrayPush (emitTarget out job.ljGroup) (cat pieces) in
     emitLambdasGo out (i + 1) n
 
 emitLamEnvInit pieces free i n =
@@ -5871,6 +6021,28 @@ compileToC entry root prelude =
   let c = generateProgramC () in
   c
 
+mkdirDir dir =
+  let rc = system ("mkdir -p " ++ dir) in
+  if rc != 0 then fail ("cannot create directory: " ++ dir) else 0
+
+writeSplitUnits dir units i n =
+  if i >= n then 0
+  else
+    let path = dir ++ "/vn_" ++ strFromInt i ++ ".c" in
+    let _ = writeFile path (arrayGet units i) in
+    writeSplitUnits dir units (i + 1) n
+
+writeSplitProgram dir prog =
+  let _ = mkdirDir dir in
+  let _ = writeFile (dir ++ "/vn_split.h") prog.header in
+  writeSplitUnits dir prog.units 0 (arrayLength prog.units)
+
+compileToSplitDir dir entry root prelude =
+  let _ = loadProject root prelude entry in
+  let _ = resolveProject () in
+  let prog = generateProgramC () in
+  writeSplitProgram dir prog
+
 optGet opts key def = if mapHas opts key then mapGet opts key 0 else def
 
 parseCliArgs i n opts entryBox =
@@ -5895,11 +6067,53 @@ parseCliArgs i n opts entryBox =
     else if arg == "--cc" then
       let _ = mapSet opts "cc" (argAt (i + 1)) in
       parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--split" then
+      let _ = mapSet opts "split" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
     else if stringStartsWith arg "--" == 1 then
       fail ("unknown option: " ++ arg)
     else
       let _ = arraySet entryBox 0 arg in
       parseCliArgs (i + 1) n opts entryBox
+
+splitLaunchJobs arr genDir runtime cc i n =
+  if i >= n then 0
+  else
+    let src = genDir ++ "/vn_" ++ strFromInt i ++ ".c" in
+    let obj = genDir ++ "/vn_" ++ strFromInt i ++ ".o" in
+    let _ = arrayPush arr (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " -c " ++ src ++ " -o " ++ obj ++ " & p" ++ strFromInt i ++ "=$!; ") in
+    splitLaunchJobs arr genDir runtime cc (i + 1) n
+
+splitWaitJobs arr i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush arr ("wait $p" ++ strFromInt i ++ " || exit 1; ") in
+    splitWaitJobs arr (i + 1) n
+
+splitObjList arr genDir i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush arr (genDir ++ "/vn_" ++ strFromInt i ++ ".o ") in
+    splitObjList arr genDir (i + 1) n
+
+splitBuildCommand genDir runtime cc outPath n =
+  let parts = arrayNew () in
+  let _ = arrayPush parts ("rm -f " ++ genDir ++ "/vn_*.o; ") in
+  let _ = splitLaunchJobs parts genDir runtime cc 0 n in
+  let _ = splitWaitJobs parts 0 n in
+  let objs = arrayNew () in
+  let _ = splitObjList objs genDir 0 n in
+  let _ = arrayPush parts (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " " ++ cat objs ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm") in
+  cat parts
+
+doBuildSplit opts entry outPath root prelude runtime cc =
+  let emitC = optGet opts "emitC" "" in
+  let genDir = if emitC != "" then emitC else outPath ++ ".gen" in
+  let _ = compileToSplitDir genDir entry root prelude in
+  let cmd = splitBuildCommand genDir runtime cc outPath (splitN ()) in
+  let rc = system cmd in
+  if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
+  else 0
 
 doBuild opts entry =
   let outPath = optGet opts "out" "a.out" in
@@ -5907,26 +6121,34 @@ doBuild opts entry =
   let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
   let runtime = optGet opts "runtime" "runtime" in
   let cc = optGet opts "cc" "cc" in
-  let cSource = compileToC entry root prelude in
-  let emitC = optGet opts "emitC" "" in
-  let _ = if emitC != "" then writeFile emitC cSource else 0 in
-  let genC = outPath ++ ".gen.c" in
-  let _ = writeFile genC cSource in
-  let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm" in
-  let rc = system cmd in
-  if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
-  else 0
+  if splitN () > 0 then
+    doBuildSplit opts entry outPath root prelude runtime cc
+  else
+    let cSource = compileToC entry root prelude in
+    let emitC = optGet opts "emitC" "" in
+    let _ = if emitC != "" then writeFile emitC cSource else 0 in
+    let genC = outPath ++ ".gen.c" in
+    let _ = writeFile genC cSource in
+    let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath ++ " -lm" in
+    let rc = system cmd in
+    if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
+    else 0
 
 doEmitC opts entry =
   let root = optGet opts "root" "." in
   let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
-  let cSource = compileToC entry root prelude in
   let outPath = optGet opts "emitC" (optGet opts "out" "") in
-  if outPath == "" then
-    let _ = print cSource in
-    0
+  if splitN () > 0 then
+    if outPath == "" then fail "emit-c --split requires -o <dir>" else
+      let _ = compileToSplitDir outPath entry root prelude in
+      0
   else
-    writeFile outPath cSource
+    let cSource = compileToC entry root prelude in
+    if outPath == "" then
+      let _ = print cSource in
+      0
+    else
+      writeFile outPath cSource
 
 main () =
   let n = argCount () in
@@ -5938,6 +6160,9 @@ main () =
   let _ = parseCliArgs 1 n opts entryBox in
   let entry = arrayGet entryBox 0 in
   let _ = if entry == "" then fail "missing entry file" else 0 in
+  let splitCount = strToInt (optGet opts "split" "0") in
+  let _ = if splitCount < 0 then fail "--split requires a non-negative integer" else 0 in
+  let _ = setSplitN splitCount in
   if cmd == "build" then doBuild opts entry
   else if cmd == "emit-c" then doEmitC opts entry
   else fail ("unknown command: " ++ cmd)

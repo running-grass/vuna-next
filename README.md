@@ -23,7 +23,9 @@ Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampol
 兼容层，vuna bench 对 golden 通过 **91/93**（仅剩 `class_num` 与 `class_hkt` 的完整
 类型类/运算符重载/HKT 支持）；第十二阶段后续把纯 bench 兼容字符串/列表操作移到
 `lib/Base/Compat.vuna`（由 `Base.*` 重导出）、为代码生成加入从 `main` 出发的可达性
-裁剪（DCE），并将编译器源码渐进拆出 `Compiler.Ast/Util/State/Lexer/Parser` 五个模块。
+裁剪（DCE），并将编译器源码渐进拆出 `Compiler.Ast/Util/State/Lexer/Parser` 五个模块；
+随后加入实验性的生成 C 粗粒度切分（`--split N`，4 组并行编译使自举 `build` 约
+11.5 s → 4.07 s，生成 C 阶段本身耗时/RSS 基本不变）。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
