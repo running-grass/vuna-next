@@ -262,6 +262,12 @@ static StrObj *as_str(Val v) {
     return (StrObj *)v;
 }
 
+Val rt_panic_val(Val msg) {
+    StrObj *s = as_str(msg);
+    rt_panic(s->data);
+    return 0;
+}
+
 Val rt_str_concat(Val a, Val b) {
     StrObj *x = as_str(a);
     StrObj *y = as_str(b);

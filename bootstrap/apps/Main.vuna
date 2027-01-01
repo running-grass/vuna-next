@@ -39,6 +39,8 @@ data ExprKind where
   EUnary : ExprKind
   EHandle : ExprKind
   ENamedCtor : ExprKind
+  EAnnot : ExprKind
+  EImpossible : ExprKind
 
 -- Surface type kinds
 data SurfaceTypeKind where
@@ -143,6 +145,8 @@ data ResolvedKind where
   ROp : ResolvedKind
   RHandle : ResolvedKind
   RMethod : ResolvedKind
+  RAnnot : ResolvedKind
+  RImpossible : ResolvedKind
 
 -- ---------------------------------------------------------------
 -- Small helpers
@@ -940,7 +944,7 @@ isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible"
 
 isLowerIdent s =
   let c = strAt s 0 in
@@ -1229,6 +1233,9 @@ pPrimary () =
     else if t.tv == "let" then parseLet ()
     else if t.tv == "case" then parseCase ()
     else if t.tv == "handle" then parseHandle ()
+    else if t.tv == "impossible" then
+      let _ = padvance () in
+      { k = EImpossible }
     else if isReservedWord t.tv then
       perr ("unexpected keyword '" ++ t.tv ++ "'")
     else
@@ -1242,7 +1249,11 @@ pPrimary () =
     if acceptSym ")" == 1 then { k = EUnit }
     else
       let first = pExprStart () in
-      if acceptSym "," == 1 then
+      if acceptSym ":" == 1 then
+        let ty = parseType () in
+        let _ = expectSym ")" in
+        { k = EAnnot, expr = first, ty = ty }
+      else if acceptSym "," == 1 then
         let items = arrayNew () in
         let _ = arrayPush items first in
         let _ = pExprTupleRest items in
@@ -2370,10 +2381,53 @@ parseHeaderTail name exportFlag line =
   else
     let pats = arrayNew () in
     let _ = parseClausePats pats in
+    if isSym "|" then
+      let guards = arrayNew () in
+      let _ = parseGuardLines guards 0 in
+      let body = buildGuardedExpr guards in
+      { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = line }
+    else if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && (ppeek 2).tk == TkSym && (ppeek 2).tv == "|" then
+      let _ = padvance () in
+      let _ = padvance () in
+      let guards = arrayNew () in
+      let _ = parseGuardLines guards 1 in
+      let _ = if (pcur ()).tk != TkDedent then perr "unterminated guarded clause" else 0 in
+      let _ = padvance () in
+      let body = buildGuardedExpr guards in
+      { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = line }
+    else
+      let _ = expectSym "=" in
+      let body0 = parseRhs () in
+      let body = parseClauseWhere body0 in
+      { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = line }
+
+parseGuardLines guards inBlock =
+  if isSym "|" then
+    let _ = padvance () in
+    let cond = pExprStart () in
     let _ = expectSym "=" in
-    let body0 = parseRhs () in
-    let body = parseClauseWhere body0 in
-    { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = line }
+    let body = parseRhs () in
+    let otherwise = cond.k == EVar && cond.name == "otherwise" in
+    let _ = arrayPush guards { gCond = cond, gBody = body, gOtherwise = otherwise } in
+    let _ = pskipNewlines () in
+    let _ = if inBlock == 1 && (pcur ()).tk == TkNewline then padvance () else 0 in
+    parseGuardLines guards inBlock
+  else 0
+
+buildGuardedExpr guards =
+  buildGuardedExprGo guards 0 (arrayLength guards)
+
+buildGuardedExprGo guards i n =
+  if i >= n then
+    let msgParts = arrayNew () in
+    let _ = arrayPush msgParts { pk = 0, pv = "guard clause failed" } in
+    let args = arrayNew () in
+    let _ = arrayPush args { k = EString, parts = msgParts } in
+    { k = EApp, fn = { k = EVar, name = "__vn_panic" }, args = args }
+  else
+    let g = arrayGet guards i in
+    if g.gOtherwise then g.gBody
+    else { k = EIf, cond = g.gCond, thenE = g.gBody, elseE = buildGuardedExprGo guards (i + 1) n }
 
 parseTopDecl () =
   let exportFlagBox = arrayNew () in
@@ -2530,7 +2584,8 @@ parseHandleClausePats pats =
     parseHandleClausePats pats
 
 parseClausePats pats =
-  if isSym "=" then 0
+  if isSym "=" || isSym "|" then 0
+  else if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && (ppeek 2).tk == TkSym && (ppeek 2).tv == "|" then 0
   else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
     perr "expected '=' in function clause"
   else
@@ -2608,6 +2663,7 @@ makeBuiltins () =
   let _ = addBuiltin m "strConcatArray" 1 RbStr "rt_str_concat_arr" in
   let _ = addBuiltin m "strEq" 2 RbBool "rt_str_eq" in
   let _ = addBuiltin m "showValue" 1 RbStr "rt_show_val" in
+  let _ = addBuiltin m "__vn_panic" 1 RbAny "rt_panic_val" in
   let _ = addBuiltin m "print" 1 RbUnit "rt_print" in
   let _ = addBuiltin m "println" 1 RbUnit "rt_println" in
   let _ = addBuiltin m "eprint" 1 RbUnit "rt_eprint" in
@@ -3204,6 +3260,9 @@ resolveExpr e scope =
     let _ = if e.op != "-" then rFail ("unsupported unary operator '" ++ e.op ++ "'") else 0 in
     { k = RUnOp, op = e.op, operand = resolveExpr e.operand scope }
   else if e.k == ENamedCtor then resolveNamedCtorExpr e scope
+  else if e.k == EAnnot then
+    { k = RAnnot, expr = resolveExpr e.expr scope, tyAst = e.ty }
+  else if e.k == EImpossible then { k = RImpossible }
   else rFail ("unsupported expression " ++ strFromInt e.k)
 
 resolveNamedCtorExpr e scope =
@@ -4748,6 +4807,7 @@ buildBuiltinScheme name arity =
   else if name == "strConcatArray" then mkScheme (arrayOf1 (primArray ())) (primString ())
   else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
   else if name == "showValue" then mkScheme (arrayOf1 (tyFreshVar ())) (primString ())
+  else if name == "__vn_panic" then mkScheme (arrayOf1 (primString ())) (tyFreshVar ())
   else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkEffScheme (arrayOf1 (primString ())) (primUnit ()) "io"
   else if name == "readFile" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
   else if name == "writeFile" then mkEffScheme (arrayOf2 (primString ()) (primString ())) (primUnit ()) "io"
@@ -4971,6 +5031,12 @@ inferExpr e env =
   else if k == RBinOp then inferBinOp e env
   else if k == RUnOp then inferUnOp e env
   else if k == RArg then primAny ()
+  else if k == RAnnot then
+    let actual = inferExpr e.expr env in
+    let expected = resolveTyAst e.tyAst (mapNew ()) in
+    let _ = tySubsume actual expected in
+    expected
+  else if k == RImpossible then rFail "impossible expression used in a reachable branch"
   else rFail ("internal: unsupported resolved expression in type checker " ++ strFromInt k)
 
 inferInterp parts env =
@@ -5233,14 +5299,35 @@ inferCaseAlts alts scrutTy result i n env outer =
   if i >= n then 0
   else
     let alt = arrayGet alts i in
-    let env2 = mapCopy env in
-    let _ = inferPat alt.rpat scrutTy env2 in
-    let bf = effPush () in
-    let bt = inferExpr alt.rbody env2 in
-    let _ = effPop () in
-    let _ = effMergeInto outer bf in
-    let _ = tyUnify result bt in
-    inferCaseAlts alts scrutTy result (i + 1) n env outer
+    if alt.rbody.k == RImpossible then
+      let _ = if patCouldMatch alt.rpat scrutTy == 1 then rFail "impossible case branch is reachable" else 0 in
+      inferCaseAlts alts scrutTy result (i + 1) n env outer
+    else
+      let env2 = mapCopy env in
+      let _ = inferPat alt.rpat scrutTy env2 in
+      let bf = effPush () in
+      let bt = inferExpr alt.rbody env2 in
+      let _ = effPop () in
+      let _ = effMergeInto outer bf in
+      let _ = tyUnify result bt in
+      inferCaseAlts alts scrutTy result (i + 1) n env outer
+
+patCouldMatch pat expected =
+  let p = if pat.k == PAs then pat.pat else pat in
+  if p.k == PCon then
+    let ci = arrayGet gCtors p.cid in
+    let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
+    let parts = tySplitArrows cty in
+    tyCompatible parts.ret (tyCloneFresh expected)
+  else 1
+
+clauseHasImpossiblePattern rpats expected arity i n =
+  if i >= n then 0
+  else
+    let paramTys = tyArrowArgs expected arity in
+    let pat = arrayGet rpats i in
+    if patCouldMatch pat (arrayGet paramTys i) == 0 then 1
+    else clauseHasImpossiblePattern rpats expected arity (i + 1) n
 
 inferRecord e env =
   let fields = e.fields in
@@ -5751,6 +5838,8 @@ countIdUsesExpr id e =
     let a = countIdUsesExpr id e.lhs in
     a + countIdUsesExpr id e.rhs
   else if k == RUnOp then countIdUsesExpr id e.operand
+  else if k == RAnnot then countIdUsesExpr id e.expr
+  else if k == RImpossible then 0
   else if k == RHandle then
     let a = countIdUsesExpr id e.compLam in
     let b = countIdUsesExpr id e.retLam in
@@ -5818,6 +5907,8 @@ collectSelfCalls fiId e out =
     let _ = collectSelfCalls fiId e.lhs out in
     collectSelfCalls fiId e.rhs out
   else if k == RUnOp then collectSelfCalls fiId e.operand out
+  else if k == RAnnot then collectSelfCalls fiId e.expr out
+  else if k == RImpossible then 0
   else if k == RHandle then
     let _ = collectSelfCalls fiId e.compLam out in
     let _ = collectSelfCalls fiId e.retLam out in
@@ -5919,9 +6010,15 @@ checkFuncClausesDep name fi scheme cls i n =
     checkFuncClausesDep name fi scheme cls (i + 1) n
 
 checkFuncClauseDep name fi clause expected arity =
-  let env = mapNew () in
   let rpats = clause.rcPats in
   let n = arrayLength rpats in
+  if clause.rcBody.k == RImpossible then
+    if clauseHasImpossiblePattern rpats expected arity 0 n == 1 then 0
+    else rFail "impossible function branch is reachable"
+  else checkFuncClauseDepBody name fi clause expected arity rpats n
+
+checkFuncClauseDepBody name fi clause expected arity rpats n =
+  let env = mapNew () in
   let curBox = arrayNew () in
   let _ = arrayPush curBox expected in
   let rowBox = arrayNew () in
@@ -6722,6 +6819,9 @@ fvWalk e bound free =
     fvWalk e.rhs bound free
   else if e.k == RUnOp then
     fvWalk e.operand bound free
+  else if e.k == RAnnot then
+    fvWalk e.expr bound free
+  else if e.k == RImpossible then 0
   else if e.k == RHandle then
     let _ = fvWalk e.compLam bound free in
     let _ = fvWalk e.retLam bound free in
@@ -6832,6 +6932,8 @@ collectExpr e =
       let _ = collectExpr e.lhs in
       collectExpr e.rhs
     else if e.k == RUnOp then collectExpr e.operand
+    else if e.k == RAnnot then collectExpr e.expr
+    else if e.k == RImpossible then 0
     else 0
   in
   0
@@ -7082,6 +7184,8 @@ emitExpr e =
     let t = freshTmp () in
     "({\nVN_OWN Val " ++ t ++ " = " ++ operand ++ ";\nrt_neg(" ++ t ++ ");\n})"
   else if e.k == RArg then "rt_retain(args[" ++ strFromInt e.idx ++ "])"
+  else if e.k == RAnnot then emitExpr e.expr
+  else if e.k == RImpossible then "({\n  rt_match_fail();\n  (Val)0;\n})"
   else fail ("internal: unknown resolved expression " ++ strFromInt e.k)
 
 emitOpCall op args =

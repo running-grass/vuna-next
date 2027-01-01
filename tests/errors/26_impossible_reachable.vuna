@@ -1,0 +1,5 @@
+bad : Int -> Int
+bad x = impossible
+
+main : () ->{io} ()
+main () = println (strFromInt (bad 1))

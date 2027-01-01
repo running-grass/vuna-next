@@ -293,3 +293,6 @@ instance Show Bool where
 
 instance Show Unit where
   show x = showValue x
+
+export otherwise : Bool
+otherwise = True
