@@ -393,8 +393,12 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   `tests/cases/17_b6_where.vuna`。
 - **字面量扩展**（第三阶段）：整数字面量支持下划线分隔与 `0x`/`0b`/`0o` 进制前缀；
   字符转义追加 `\a \b \f \v`；正例 `tests/cases/18_b6_literals.vuna`。
-- 仍待补充的前端特性：自定义符号运算符、`deriving`/class/instance、
-  命名构造子字段、括号内布局块等（见 B4 已知边界）。
+- **自定义符号运算符与 fixity**（第四阶段）：声明 `infixl`/`infixr`/`infix` 优先级
+  （0–9，支持逗号分隔多个运算符），定义写为 `(<+>) : T` / `(<+>) a b = ...`；
+  自定义运算符按声明优先级与结合性解析并脱糖为普通函数应用；未声明时默认
+  `infixl 9`。正例 `tests/cases/20_b6_operators.vuna`。
+- 仍待补充的前端特性：`deriving`/class/instance、命名构造子字段、括号内布局块等
+  （见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 

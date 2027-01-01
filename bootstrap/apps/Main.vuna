@@ -98,6 +98,7 @@ data DeclKind where
   DSig : DeclKind
   DClause : DeclKind
   DEffect : DeclKind
+  DFixity : DeclKind
 
 -- Export entry kinds
 data ExportKind where
@@ -318,6 +319,7 @@ gModulesInfo = mapNew ()
 gLoadOrder = arrayNew ()
 gLoaded = mapNew ()
 gVisiting = mapNew ()
+gFixities = mapNew ()
 
 fieldId label =
   if mapHas gFields label then
@@ -701,6 +703,16 @@ makeMultiSyms () =
 multiSyms = makeMultiSyms ()
 singleSyms = "()[]{},:=.|\\+-*/%<>@`"
 
+-- Characters that may form custom symbolic operators.
+isOperatorChar ch =
+  charInString "!$%&*+-./:<=>?@^|~" ch == 1
+
+lscanOperatorChars () =
+  if isOperatorChar (lpeek 0) then
+    let _ = ladvanceOne () in
+    lscanOperatorChars ()
+  else 0
+
 findMultiSym pos =
   findMultiSymGo multiSyms pos 0 (arrayLength multiSyms)
 
@@ -712,25 +724,24 @@ findMultiSymGo syms pos i n =
     else findMultiSymGo syms pos (i + 1) n
 
 lscanSymbol line col =
-  let pos = lget 1 in
-  let sym = findMultiSym pos in
-  if sym != "" then
-    let _ = ladvanceN (strLength sym) in
+  let ch = lpeek 0 in
+  if isOperatorChar ch then
+    let start = lget 1 in
+    let _ = lscanOperatorChars () in
+    let sym = strSubstring start (lget 1 - start) (lget 0) in
     lemit TkSym sym line col
+  else if charInString singleSyms ch == 1 then
+    let _ = ladvanceOne () in
+    let _ = if ch == 40 || ch == 91 || ch == 123 then
+      lset 8 (lget 8 + 1)
+    else if ch == 41 || ch == 93 || ch == 125 then
+      let d = lget 8 - 1 in
+      let _ = if d < 0 then fail "unmatched bracket" else 0 in
+      lset 8 d
+    else 0 in
+    lemit TkSym (strFromCode ch) line col
   else
-    let ch = lpeek 0 in
-    if charInString singleSyms ch == 1 then
-      let _ = ladvanceOne () in
-      let _ = if ch == 40 || ch == 91 || ch == 123 then
-        lset 8 (lget 8 + 1)
-      else if ch == 41 || ch == 93 || ch == 125 then
-        let d = lget 8 - 1 in
-        let _ = if d < 0 then fail "unmatched bracket" else 0 in
-        lset 8 d
-      else 0 in
-      lemit TkSym (strFromCode ch) line col
-    else
-      fail ("unexpected character " ++ strFromCode ch)
+    fail ("unexpected character " ++ strFromCode ch)
 
 lscanToken () =
   let line = lget 3 in
@@ -922,7 +933,7 @@ isStopKeyword s =
   s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
 
 isReservedWord s =
-  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall"
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving"
 
 isLowerIdent s =
   let c = strAt s 0 in
@@ -1069,7 +1080,7 @@ parseRecordPatFields fields isOpen =
 
 -- ---------------- expression parser ----------------
 
-opPrec op =
+baseOpPrec op =
   if op == "||" then 1
   else if op == "&&" then 2
   else if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
@@ -1077,7 +1088,21 @@ opPrec op =
   else if op == "++" then 5
   else if op == "+" || op == "-" then 6
   else if op == "*" || op == "/" || op == "%" then 7
-  else -1
+  else 0 - 1
+
+isReservedOp op =
+  op == "(" || op == ")" || op == "[" || op == "]" || op == "{" || op == "}" || op == "," || op == "." || op == ":" || op == "=" || op == "|" || op == "@" || op == "\\" || op == "->" || op == "=>" || op == ".." || op == "`"
+
+operatorPrec op =
+  let base = baseOpPrec op in
+  if base >= 0 then base
+  else if mapHas gFixities op then (mapGet gFixities op 0) / 4
+  else 9
+
+operatorAssoc op =
+  if op == "::" then 1
+  else if mapHas gFixities op then (mapGet gFixities op 0) % 4
+  else 0
 
 pExpr minPrec =
   let lhs = pUnary () in
@@ -1096,17 +1121,21 @@ pExprLoop lhs minPrec =
       let app1 = { k = EApp, fn = fnNode, args = arrayOf lhs } in
       let node = { k = EApp, fn = app1, args = arrayOf rhs } in
       pExprLoop node minPrec
-    else if t.tk == TkSym && opPrec t.tv >= 0 && opPrec t.tv >= minPrec then
+    else if t.tk == TkSym && not (isReservedOp t.tv) && operatorPrec t.tv >= minPrec then
       let op = t.tv in
-      let prec = opPrec op in
+      let prec = operatorPrec op in
       let _ = padvance () in
-      let nextPrec = if op == "::" then prec else prec + 1 in
+      let nextPrec = if operatorAssoc op == 1 then prec else prec + 1 in
       let rhs = pExpr nextPrec in
       let node =
         if op == "::" then
           { k = ECons, head = lhs, tail = rhs }
-        else
+        else if baseOpPrec op >= 0 then
           { k = EBinOp, op = op, lhs = lhs, rhs = rhs }
+        else
+          let fnNode = { k = EVar, name = op } in
+          let app1 = { k = EApp, fn = fnNode, args = arrayOf lhs } in
+          { k = EApp, fn = app1, args = arrayOf rhs }
       in pExprLoop node minPrec
     else lhs
 
@@ -2000,50 +2029,91 @@ parseImportCtorList list =
     let _ = arrayPush list (expectIdent ()) in
     if acceptSym "," == 1 then parseImportCtorList list else 0
 
+parseDeclName () =
+  if isSym "(" then
+    let _ = padvance () in
+    let t = pcur () in
+    let _ = if t.tk != TkSym then perr "expected operator name in parentheses" else 0 in
+    let _ = padvance () in
+    let _ = expectSym ")" in
+    t.tv
+  else expectIdent ()
+
+parseFixityDecl exportFlag line opKind =
+  let _ = padvance () in
+  let pt = pcur () in
+  let _ = if pt.tk != TkIntLit then perr "expected precedence in fixity declaration" else 0 in
+  let prec = pt.tv in
+  let _ = padvance () in
+  let assoc = if opKind == "infixl" then 0 else if opKind == "infixr" then 1 else 2 in
+  let code = prec * 4 + assoc in
+  let ops = arrayNew () in
+  let _ = parseFixityOpList ops code in
+  let _ = expectNewlineOpt () in
+  { k = DFixity, name = arrayGet ops 0, ops = ops, prec = prec, fixAssoc = assoc, exportFlag = exportFlag, line = line }
+
+parseFixityOpList ops code =
+  let t = pcur () in
+  if t.tk == TkSym || t.tk == TkIdent then
+    let _ = arrayPush ops t.tv in
+    let _ = mapSet gFixities t.tv code in
+    let _ = padvance () in
+    if acceptSym "," == 1 then parseFixityOpList ops code else 0
+  else perr "expected operator name in fixity declaration"
+
+parseHeaderTail name exportFlag line =
+  if isSym ":" then
+    let _ = padvance () in
+    let stype = parseType () in
+    let _ = expectNewlineOpt () in
+    { k = DSig, name = name, stype = stype, isAxiom = 0, exportFlag = exportFlag, line = line }
+  else
+    let pats = arrayNew () in
+    let _ = parseClausePats pats in
+    let _ = expectSym "=" in
+    let body0 = parseRhs () in
+    let body = parseClauseWhere body0 in
+    { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = line }
+
 parseTopDecl () =
   let exportFlagBox = arrayNew () in
   let _ = arrayPush exportFlagBox 0 in
   let _ = if acceptKw "export" == 1 then arraySet exportFlagBox 0 1 else 0 in
   let exportFlag = arrayGet exportFlagBox 0 in
   let t = pcur () in
-  let _ = if t.tk != TkIdent then perr ("expected declaration, got " ++ describeTok t) else 0 in
-  let kw = t.tv in
-  if kw == "import" then parseImport exportFlag t.tl
-  else if kw == "module" then
-    let _ = if exportFlag == 0 then perr "'module' is only valid after 'export'" else 0 in
-    let _ = padvance () in
-    let modname = parseQualifiedName () in
-    let _ = expectNewlineOpt () in
-    { k = DImport, module = modname, alias = "", qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
-  else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
-  else if kw == "record" then parseRecordDecl exportFlag t.tl
-  else if kw == "effect" then parseEffect exportFlag t.tl 0
-  else if kw == "linear" && (ppeek 1).tk == TkIdent && (ppeek 1).tv == "effect" then
-    let _ = padvance () in
-    parseEffect exportFlag t.tl 1
-  else if kw == "axiom" then
-    let _ = padvance () in
-    let name = expectIdent () in
-    let _ = expectSym ":" in
-    let stype = parseType () in
-    let _ = expectNewlineOpt () in
-    { k = DSig, name = name, stype = stype, isAxiom = 1, exportFlag = exportFlag, line = t.tl }
-  else if kw == "class" || kw == "instance" || kw == "effect" || kw == "handler" then
-    perr ("'" ++ kw ++ "' declarations are not part of the B0 subset")
+  if t.tk == TkSym && t.tv == "(" then
+    let name = parseDeclName () in
+    parseHeaderTail name exportFlag t.tl
   else
-    let name = expectIdent () in
-    if isSym ":" then
+    let _ = if t.tk != TkIdent then perr ("expected declaration, got " ++ describeTok t) else 0 in
+    let kw = t.tv in
+    if kw == "import" then parseImport exportFlag t.tl
+    else if kw == "module" then
+      let _ = if exportFlag == 0 then perr "'module' is only valid after 'export'" else 0 in
       let _ = padvance () in
+      let modname = parseQualifiedName () in
+      let _ = expectNewlineOpt () in
+      { k = DImport, module = modname, alias = "", qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
+    else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
+    else if kw == "record" then parseRecordDecl exportFlag t.tl
+    else if kw == "effect" then parseEffect exportFlag t.tl 0
+    else if kw == "linear" && (ppeek 1).tk == TkIdent && (ppeek 1).tv == "effect" then
+      let _ = padvance () in
+      parseEffect exportFlag t.tl 1
+    else if kw == "axiom" then
+      let _ = padvance () in
+      let name = expectIdent () in
+      let _ = expectSym ":" in
       let stype = parseType () in
       let _ = expectNewlineOpt () in
-      { k = DSig, name = name, stype = stype, isAxiom = 0, exportFlag = exportFlag, line = t.tl }
+      { k = DSig, name = name, stype = stype, isAxiom = 1, exportFlag = exportFlag, line = t.tl }
+    else if kw == "infixl" || kw == "infixr" || kw == "infix" then
+      parseFixityDecl exportFlag t.tl kw
+    else if kw == "class" || kw == "instance" || kw == "handler" then
+      perr ("'" ++ kw ++ "' declarations are not part of the B0 subset")
     else
-      let pats = arrayNew () in
-      let _ = parseClausePats pats in
-      let _ = expectSym "=" in
-      let body0 = parseRhs () in
-      let body = parseClauseWhere body0 in
-      { k = DClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = t.tl }
+      let name = expectIdent () in
+      parseHeaderTail name exportFlag t.tl
 
 nameHasUpper s =
   nameHasUpperGo s 0 (strLength s)
@@ -2165,8 +2235,45 @@ parseClausePats pats =
     let _ = arrayPush pats (parsePatAtom ()) in
     parseClausePats pats
 
+prescanFixities tokens =
+  let n = arrayLength tokens in
+  let _ = prescanFixitiesGo tokens 0 n in
+  0
+
+prescanFixitiesGo tokens i n =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkIdent && (t.tv == "infixl" || t.tv == "infixr" || t.tv == "infix") then
+      let _ = prescanFixityAt tokens i n t.tv in
+      prescanFixitiesGo tokens (i + 1) n
+    else prescanFixitiesGo tokens (i + 1) n
+
+prescanFixityAt tokens i n kw =
+  if i + 2 < n then
+    let pt = arrayGet tokens (i + 1) in
+    let assoc = if kw == "infixl" then 0 else if kw == "infixr" then 1 else 2 in
+    if pt.tk == TkIntLit then
+      prescanFixityOps tokens (i + 2) n (pt.tv * 4 + assoc)
+    else 0
+  else 0
+
+prescanFixityOps tokens j n code =
+  if j >= n then 0
+  else
+    let ot = arrayGet tokens j in
+    if ot.tk == TkSym || ot.tk == TkIdent then
+      let _ = mapSet gFixities ot.tv code in
+      if j + 1 < n then
+        let nt = arrayGet tokens (j + 1) in
+        if nt.tk == TkSym && nt.tv == "," then prescanFixityOps tokens (j + 2) n code
+        else 0
+      else 0
+    else 0
+
 parseModule name path =
   let tokens = lexSource (readFile path) path in
+  let _ = prescanFixities tokens in
   let _ = pset 0 tokens in
   let _ = pset 1 0 in
   let _ = pset 2 0 in
