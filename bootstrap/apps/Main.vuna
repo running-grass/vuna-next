@@ -678,7 +678,7 @@ resolveExpr e scope =
   else if e.k == ELam then resolveLambda e.params e.body scope
   else if e.k == EBinOp then
     let op = e.op in
-    let ok = op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" || op == "++" in
+    let ok = op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" || op == "++" || op == ">>=" in
     let _ = if ok then 0 else rFail ("unsupported operator '" ++ op ++ "'") in
     { k = RBinOp, op = op, lhs = resolveExpr e.lhs scope, rhs = resolveExpr e.rhs scope }
   else if e.k == EUnary then
@@ -1194,6 +1194,10 @@ gTyCtors = mapNew ()
 gEffStack = arrayNew ()
 gEffTopBox = arrayOf1 0
 gTcTermVarMap = mapNew ()
+gTcCtxBox = arrayOf1 (arrayNew ())
+
+tcCtxGet () = arrayGet gTcCtxBox 0
+tcCtxSet x = arraySet gTcCtxBox 0 x
 
 tyNode id = arrayGet gTyNodes id
 tyKind id = arrayGet (tyNode id) 0
@@ -1251,6 +1255,14 @@ tyTermConId name args =
   let _ = arrayPush n TyTermCon in
   let _ = arrayPush n name in
   let _ = arrayPush n args in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyAppId fn arg =
+  let n = arrayNew () in
+  let _ = arrayPush n TyApp in
+  let _ = arrayPush n fn in
+  let _ = arrayPush n arg in
   let _ = arrayPush gTyNodes n in
   arrayLength gTyNodes - 1
 
@@ -1328,6 +1340,7 @@ tyToString id =
   else if k == TyRigid then arrayGet n 1
   else if k == TyAny then "Any"
   else if k == TyCon then tyConToString (arrayGet n 1) (arrayGet n 2)
+  else if k == TyApp then "(" ++ tyToString (arrayGet n 1) ++ " " ++ tyToString (arrayGet n 2) ++ ")"
   else if k == TyFun then tyFunToString n
   else if k == TyTuple then tyTupleToString (arrayGet n 1)
   else if k == TyRecord then tyRecordToString n
@@ -1425,6 +1438,9 @@ tyOccurs v t =
     let k = arrayGet n 0 in
     if k == TyVar || k == TyRigid || k == TyAny then 0
     else if k == TyCon then tyOccursList vv (arrayGet n 2)
+    else if k == TyApp then
+      if tyOccurs vv (arrayGet n 1) == 1 then 1
+      else tyOccurs vv (arrayGet n 2)
     else if k == TyFun then
       if tyOccurs vv (arrayGet n 1) == 1 then 1
       else if tyOccurs vv (arrayGet n 2) == 1 then 1
@@ -1573,7 +1589,27 @@ tyPlusType a b =
 
 tyNormalize ty =
   let r = tyResolve ty in
-  if tyKind r == TyTermCon then
+  let k = tyKind r in
+  if k == TyApp then
+    let n = tyNode r in
+    let fn = tyNormalize (arrayGet n 1) in
+    let arg = tyNormalize (arrayGet n 2) in
+    if tyKind fn == TyCon then
+      let fnNode = tyNode fn in
+      let oldArgs = arrayGet fnNode 2 in
+      let newArgs = arrayNew () in
+      let _ = copyArrayRange oldArgs 0 (arrayLength oldArgs) newArgs in
+      let _ = arrayPush newArgs arg in
+      tyConId (arrayGet fnNode 1) newArgs
+    else
+      let kf = tyKind fn in
+      if kf == TyVar || kf == TyRigid then
+        let rn = tyNode r in
+        let _ = arraySet rn 1 fn in
+        let _ = arraySet rn 2 arg in
+        r
+      else tyAppId fn arg
+  else if k == TyTermCon then
     let node = tyNode r in
     let name = lastDottedSegment (arrayGet node 1) in
     let args = arrayGet node 2 in
@@ -1629,12 +1665,31 @@ tyUnify a b =
     else if isListVecTyCon ra rb == 1 then 0
     else if ka == TyVar then
       let _ = if tyOccurs ra rb == 1 then rFail ("type error: infinite type " ++ tyToString ra ++ " ~ " ++ tyToString rb) else 0 in
+      let _ = transferSpecLitMark ra rb in
       arraySet na 1 rb
     else if kb == TyVar then
       let _ = if tyOccurs rb ra == 1 then rFail ("type error: infinite type " ++ tyToString rb ++ " ~ " ++ tyToString ra) else 0 in
+      let _ = transferSpecLitMark rb ra in
       arraySet nb 1 ra
+    else if ka == TyApp && kb == TyApp then
+      let _ = tyUnify (arrayGet na 1) (arrayGet nb 1) in
+      tyUnify (arrayGet na 2) (arrayGet nb 2)
+    else if ka == TyApp && kb == TyCon then
+      unifyTyAppTyCon ra na rb nb
+    else if ka == TyCon && kb == TyApp then
+      unifyTyAppTyCon rb nb ra na
     else if ka != kb then tyUnifyFail ra rb
     else if ka == TyRigid then tyUnifyFail ra rb
+    else if ka == TyCon && kb == TyCon then
+      let naName = arrayGet na 1 in
+      let nbName = arrayGet nb 1 in
+      if naName != nbName then tyUnifyFail ra rb
+      else
+        let aa = arrayGet na 2 in
+        let ab = arrayGet nb 2 in
+        if arrayLength aa == 0 || arrayLength ab == 0 then 0
+        else if arrayLength aa != arrayLength ab then tyUnifyFail ra rb
+        else tyUnifyLists aa ab 0 (arrayLength aa)
     else if ka == TyCon then
       let naName = arrayGet na 1 in
       let nbName = arrayGet nb 1 in
@@ -1658,11 +1713,36 @@ tyUnify a b =
     else if ka == TyRecord then tyUnifyRecord ra na rb nb
     else 0
 
+transferSpecLitMark fromTy toTy =
+  let key = strFromInt fromTy in
+  if mapHas gSpecLitVars key then
+    let tr = tyResolve toTy in
+    if tyKind tr == TyVar then mapSet gSpecLitVars (strFromInt tr) 1 else 0
+  else 0
+
 tyUnifyLists a b i n =
   if i >= n then 0
   else
     let _ = tyUnify (arrayGet a i) (arrayGet b i) in
     tyUnifyLists a b (i + 1) n
+
+unifyTyAppTyCon appTy appNode conTy conNode =
+  let fn = tyResolve (arrayGet appNode 1) in
+  let appArg = arrayGet appNode 2 in
+  let conArgs = arrayGet conNode 2 in
+  let n = arrayLength conArgs in
+  if tyKind fn != TyVar then
+    rFail ("type error: cannot unify " ++ tyToString appTy ++ " with " ++ tyToString conTy)
+  else if n < 1 then
+    rFail ("type error: cannot unify " ++ tyToString appTy ++ " with " ++ tyToString conTy)
+  else
+    let prefix = arrayNew () in
+    let _ = copyArrayRange conArgs 0 (n - 1) prefix in
+    let conName = arrayGet conNode 1 in
+    let ctor = tyConId conName prefix in
+    let _ = if tyOccurs fn conTy == 1 then rFail ("type error: infinite type " ++ tyToString appTy ++ " ~ " ++ tyToString conTy) else 0 in
+    let _ = tyUnify fn ctor in
+    tyUnify appArg (arrayGet conArgs (n - 1))
 
 tyUnifyRecord ra na rb nb =
   let fa = arrayGet na 1 in
@@ -1730,7 +1810,7 @@ tyApplyTypeInfo fnTy argTy =
 
 -- ---------------- type schemes ----------------
 
-makeScheme vars ty = { scVars = vars, scType = ty }
+makeScheme vars ty = { scVars = vars, scType = ty, scConstraints = arrayNew () }
 
 tyFreeVars ty vars seen =
   let r = tyResolve ty in
@@ -1744,6 +1824,9 @@ tyFreeVars ty vars seen =
       arrayPush vars r
   else if k == TyCon then
     tyFreeVarsList (arrayGet n 2) vars seen 0 (arrayLength (arrayGet n 2))
+  else if k == TyApp then
+    let _ = tyFreeVars (arrayGet n 1) vars seen in
+    tyFreeVars (arrayGet n 2) vars seen
   else if k == TyFun then
     let _ = tyFreeVars (arrayGet n 1) vars seen in
     let _ = tyFreeVars (arrayGet n 2) vars seen in
@@ -1784,6 +1867,37 @@ tyGeneralize ty =
   let _ = tyFreeVars ty vars seen in
   makeScheme vars (tyResolve ty)
 
+tyGeneralizeConstrained ty cs =
+  let vars = arrayNew () in
+  let seen = mapNew () in
+  let _ = tyFreeVars ty vars seen in
+  let _ = tyFreeConstraintVars cs vars seen 0 (arrayLength cs) in
+  let sc = makeScheme vars (tyResolve ty) in
+  { sc | scConstraints = cs }
+
+tyFreeConstraintVars cs vars seen i n =
+  if i >= n then 0
+  else
+    let _ = tyFreeVars (arrayGet cs i).csArg vars seen in
+    tyFreeConstraintVars cs vars seen (i + 1) n
+
+tyInstantiateScheme scheme mode =
+  let vars = scheme.scVars in
+  let subst = mapNew () in
+  let _ = tyInstantiateVars vars 0 (arrayLength vars) mode subst in
+  let ty = tyCloneSubst scheme.scType subst in
+  let orig = scheme.scConstraints in
+  let cs = arrayNew () in
+  let _ = tyCloneConstraintList orig cs subst 0 (arrayLength orig) in
+  { ty = ty, subst = subst, constraints = cs }
+
+tyCloneConstraintList orig out subst i n =
+  if i >= n then 0
+  else
+    let c = arrayGet orig i in
+    let _ = arrayPush out { csClass = c.csClass, csArg = tyCloneSubst c.csArg subst } in
+    tyCloneConstraintList orig out subst (i + 1) n
+
 tyCloneSubst ty subst =
   let r = tyResolve ty in
   let n = tyNode r in
@@ -1796,6 +1910,10 @@ tyCloneSubst ty subst =
     let newArgs = arrayNew () in
     let _ = tyCloneArray oldArgs newArgs subst 0 (arrayLength oldArgs) in
     tyConId (arrayGet n 1) newArgs
+  else if k == TyApp then
+    let fn = tyCloneSubst (arrayGet n 1) subst in
+    let arg = tyCloneSubst (arrayGet n 2) subst in
+    tyNormalize (tyAppId fn arg)
   else if k == TyFun then
     let a = tyCloneSubst (arrayGet n 1) subst in
     let ret = tyCloneSubst (arrayGet n 2) subst in
@@ -2053,7 +2171,7 @@ resolveTyName name varmap =
       v
   else if hasTypeInfoName name == 1 then
     let tinfo = lookupTypeInfo name in
-    applyTypeInfo tinfo (arrayNew ())
+    applyTypeInfoPartial tinfo (arrayNew ())
   else
     let ci = lookupCtorForType name in
     if ci.ciArity != 0 then rFail ("term constructor '" ++ name ++ "' expects " ++ strFromInt ci.ciArity ++ " args")
@@ -2140,6 +2258,7 @@ resolveTyAst ast varmap =
     let r = resolveTyAst ast.rhs varmap in
     tyTermConId "Eq" (arrayOf2 l r)
   else if k == StRow then primAny ()
+  else if k == StQual then resolveTyAst ast.body varmap
   else rFail ("unsupported type syntax kind " ++ strFromInt k)
 
 resolveTyAstList arr i n varmap out =
@@ -2147,6 +2266,31 @@ resolveTyAstList arr i n varmap out =
   else
     let _ = arrayPush out (resolveTyAst (arrayGet arr i) varmap) in
     resolveTyAstList arr (i + 1) n varmap out
+
+resolveConstraintAst ca varmap =
+  let cl = lookupClassInfo ca.cClass in
+  let args = ca.cArgs in
+  if arrayLength args < 1 then rFail ("class constraint '" ++ ca.cClass ++ "' requires a type argument")
+  else
+    let argTy = resolveTyAst (arrayGet args 0) varmap in
+    { csClass = cl, csArg = argTy }
+
+resolveConstraintAstList arr out varmap i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolveConstraintAst (arrayGet arr i) varmap) in
+    resolveConstraintAstList arr out varmap (i + 1) n
+
+resolveTyScheme ast =
+  let varmap = mapNew () in
+  if ast.k == StQual then
+    let cs = arrayNew () in
+    let _ = resolveConstraintAstList ast.constraints cs varmap 0 (arrayLength ast.constraints) in
+    let ty = resolveTyAst ast.body varmap in
+    tyGeneralizeConstrained ty cs
+  else
+    let ty = resolveTyAst ast varmap in
+    tyGeneralize ty
 
 resolveTyRecordFields fields i n varmap out =
   if i >= n then 0
@@ -2159,7 +2303,12 @@ resolveTyApp fn args varmap =
   if fn.k != StName then rFail "type application requires a named type constructor"
   else
     let name = fn.name in
-    if name == "Plus" || name == "Add" || name == "plus" || name == "addNat" then
+    if isLowerIdent name then
+      let head = resolveTyName name varmap in
+      let rargs = arrayNew () in
+      let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
+      foldTyApp head rargs 0 (arrayLength rargs)
+    else if name == "Plus" || name == "Add" || name == "plus" || name == "addNat" then
       let rargs = arrayNew () in
       let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
       if arrayLength rargs != 2 then rFail ("type-level '" ++ name ++ "' expects 2 arguments")
@@ -2168,13 +2317,13 @@ resolveTyApp fn args varmap =
       let rargs = arrayNew () in
       let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
       if name == "Array" then primArray () else primMap ()
-    else if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Any" || isLowerIdent name then
+    else if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Any" then
       rFail ("type '" ++ name ++ "' does not take type arguments")
     else if hasTypeInfoName name == 1 then
       let tinfo = lookupTypeInfo name in
       let rargs = arrayNew () in
       let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
-      applyTypeInfo tinfo rargs
+      applyTypeInfoPartial tinfo rargs
     else
       let ci = lookupCtorForType name in
       let rargs = arrayNew () in
@@ -2182,6 +2331,20 @@ resolveTyApp fn args varmap =
       if arrayLength rargs != ci.ciArity then
         rFail ("term constructor '" ++ name ++ "' expects " ++ strFromInt ci.ciArity ++ " args, got " ++ strFromInt (arrayLength rargs))
       else tyTermConId (ctorCanonical ci) rargs
+
+foldTyApp head args i n =
+  if i >= n then tyNormalize head
+  else foldTyApp (tyAppId head (arrayGet args i)) args (i + 1) n
+
+applyTypeInfoPartial tinfo args =
+  let params = tinfo.tiParams in
+  let np = arrayLength params in
+  let na = arrayLength args in
+  if na == np then applyTypeInfo tinfo args
+  else if na < np && tinfo.tiIsAlias == 0 && tinfo.tiIsRecord == 0 then
+    tyConId tinfo.tiCanonical args
+  else
+    rFail ("type '" ++ tinfo.tiName ++ "' expects " ++ strFromInt np ++ " type arguments, got " ++ strFromInt na)
 
 applyTypeInfo tinfo args =
   let params = tinfo.tiParams in
@@ -2692,12 +2855,16 @@ inferMethodApp e env =
     let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
     applyMethodTypes fty argTys 0 n
   else
-    let inst = lookupInstanceFor meth.meClass key in
-    let _ = if mapHas inst.inMethods meth.meName then 0 else rFail ("instance for class '" ++ meth.meClass.clName ++ "' is missing method '" ++ meth.meName ++ "'") in
-    let wrapper = mapGet inst.inMethods meth.meName 0 in
-    let _ = arrayEnsureSet e.fn.implBox 0 wrapper in
+    let full = meth.meClass.clName ++ "|" ++ key in
     let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
-    applyMethodTypes fty argTys 0 n
+    if mapHas gInstances full then
+      let inst = mapGet gInstances full 0 in
+      if mapHas inst.inMethods meth.meName then
+        let wrapper = mapGet inst.inMethods meth.meName 0 in
+        let _ = arrayEnsureSet e.fn.implBox 0 wrapper in
+        applyMethodTypes fty argTys 0 n
+      else applyMethodTypes fty argTys 0 n
+    else applyMethodTypes fty argTys 0 n
 
 inferMethodArgTys args out i n env =
   if i >= n then 0
@@ -3035,39 +3202,151 @@ tyIsConNamed ty n =
   let r = tyResolve ty in
   if tyKind r == TyCon then lastDottedSegment (arrayGet (tyNode r) 1) == n else False
 
+classIsSubclassOf cl target =
+  if cl.clName == target.clName then 1
+  else
+    let ps = cl.clParents in
+    let _ = classIsSubclassOfList ps target 0 (arrayLength ps) in
+    classSubclassFound ps target 0 (arrayLength ps)
+
+classSubclassFound ps target i n =
+  if i >= n then 0
+  else
+    let p = arrayGet ps i in
+    if classIsSubclassOf p target == 1 then 1
+    else classSubclassFound ps target (i + 1) n
+
+classIsSubclassOfList ps target i n =
+  if i >= n then 0
+  else
+    let p = arrayGet ps i in
+    let _ = classIsSubclassOf p target in
+    classIsSubclassOfList ps target (i + 1) n
+
+lookupClassClass simpleName =
+  if mapHas gClasses simpleName then mapGet gClasses simpleName 0
+  else rFail ("unknown class '" ++ simpleName ++ "'")
+
+tySatisfiesConstraintClass ty className =
+  if mapHas gClasses className then
+    let target = lookupClassClass className in
+    let r = tyResolve ty in
+    let cs = tcCtxGet () in
+    tySatisfiesConstraintList r target cs 0 (arrayLength cs)
+  else 0
+
+tySatisfiesConstraintList r target cs i n =
+  if i >= n then 0
+  else
+    let c = arrayGet cs i in
+    let cr = tyResolve c.csArg in
+    if cr == r && classIsSubclassOf c.csClass target == 1 then 1
+    else tySatisfiesConstraintList r target cs (i + 1) n
+
+findClassMethodByName simpleClass methodName =
+  let cl = lookupClassClass simpleClass in
+  let ms = cl.clMethods in
+  let out = findClassMethodLoop ms methodName 0 (arrayLength ms) in
+  if out == 0 then rFail ("class '" ++ simpleClass ++ "' has no method '" ++ methodName ++ "'") else out
+
+findClassMethodLoop ms methodName i n =
+  if i >= n then 0
+  else
+    let m = arrayGet ms i in
+    if m.meName == methodName then m else findClassMethodLoop ms methodName (i + 1) n
+
+isIntLitExpr e = e.k == RInt
+
+tyHasInstanceByKey className ty =
+  let r = tyNormalize ty in
+  let key = typeKeyOf r in
+  let full = className ++ "|" ++ key in
+  if mapHas gInstances full then 1
+  else if tyKind r == TyCon then
+    let name = arrayGet (tyNode r) 1 in
+    if mapHas gInstances (className ++ "|" ++ name) then 1 else 0
+  else 0
+
 inferBinOp e env =
   let op = e.op in
-  let lt = inferExpr e.lhs env in
-  let rt = inferExpr e.rhs env in
-  if op == "%" then
-    let _ = tyUnify lt (primInt ()) in
-    let _ = tyUnify rt (primInt ()) in
-    primInt ()
-  else if op == "+" || op == "-" || op == "*" || op == "/" then
-    if tyIsFloat lt || tyIsFloat rt then
-      let _ = tyUnify lt (primFloat ()) in
-      let _ = tyUnify rt (primFloat ()) in
+  if op == ">>=" then
+    let lt = inferExpr e.lhs env in
+    let rt = inferExpr e.rhs env in
+    let meth = findClassMethodByName "Monad" ">>=" in
+    let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
+    applyMethodTypes fty (arrayOf2 lt rt) 0 2
+  else
+    let lt = inferExpr e.lhs env in
+    let rt = inferExpr e.rhs env in
+    if op == "%" then
+      let _ = tyUnify lt (primInt ()) in
+      let _ = tyUnify rt (primInt ()) in
+      primInt ()
+    else if op == "+" || op == "-" || op == "*" || op == "/" then
+      inferNumericBinOp e op lt rt
+    else if op == "++" then
+      let _ = tyUnify lt (primString ()) in
+      let _ = tyUnify rt (primString ()) in
+      primString ()
+    else if op == "&&" || op == "||" then
+      let _ = tyUnify lt (primBool ()) in
+      let _ = tyUnify rt (primBool ()) in
+      primBool ()
+    else if op == "==" || op == "!=" then
+      let _ = tyUnify lt rt in
+      primBool ()
+    else if op == "<" || op == "<=" || op == ">" || op == ">=" then
+      if tySatisfiesConstraintClass lt "Ord" == 1 || tySatisfiesConstraintClass rt "Ord" == 1 then
+        let _ = if isIntLitExpr e.lhs || isIntLitExpr e.rhs then 0 else tyUnify lt rt in
+        primBool ()
+      else if tyHasInstanceByKey "Ord" lt == 1 then
+        let _ = if isIntLitExpr e.lhs || isIntLitExpr e.rhs then 0 else tyUnify lt rt in
+        primBool ()
+      else
+        let _ = tyUnify lt rt in
+        let _ = tyRequireOrdered lt in
+        primBool ()
+    else rFail ("unsupported operator '" ++ op ++ "'")
+
+tyConShortName ty =
+  let r = tyNormalize ty in
+  if tyKind r == TyCon then lastDottedSegment (arrayGet (tyNode r) 1) else ""
+
+inferNumericBinOp e op lt rt =
+  if tySatisfiesConstraintClass lt "Num" == 1 || tySatisfiesConstraintClass rt "Num" == 1 then
+    if isIntLitExpr e.lhs then
+      if isIntLitExpr e.rhs then (let _ = tyUnify lt rt in lt) else rt
+    else if isIntLitExpr e.rhs then lt
+    else (let _ = tyUnify lt rt in lt)
+  else if isIntLitExpr e.lhs || isIntLitExpr e.rhs then
+    let other = if isIntLitExpr e.lhs then rt else lt in
+    let oname = tyConShortName other in
+    if oname == "Int" then
+      let _ = tyUnify other (primInt ()) in
+      primInt ()
+    else if oname == "Float" then
+      let _ = tyUnify other (primFloat ()) in
       primFloat ()
+    else if oname == "" then
+      let _ = tyUnify other (primInt ()) in
+      primInt ()
+    else if tyHasInstanceByKey "Num" other == 1 then
+      other
     else
       let _ = tyUnify lt (primInt ()) in
       let _ = tyUnify rt (primInt ()) in
       primInt ()
-  else if op == "++" then
-    let _ = tyUnify lt (primString ()) in
-    let _ = tyUnify rt (primString ()) in
-    primString ()
-  else if op == "&&" || op == "||" then
-    let _ = tyUnify lt (primBool ()) in
-    let _ = tyUnify rt (primBool ()) in
-    primBool ()
-  else if op == "==" || op == "!=" then
+  else if tyIsFloat lt || tyIsFloat rt then
+    let _ = tyUnify lt (primFloat ()) in
+    let _ = tyUnify rt (primFloat ()) in
+    primFloat ()
+  else if tyHasInstanceByKey "Num" lt == 1 || tyHasInstanceByKey "Num" rt == 1 then
     let _ = tyUnify lt rt in
-    primBool ()
-  else if op == "<" || op == "<=" || op == ">" || op == ">=" then
-    let _ = tyUnify lt rt in
-    let _ = tyRequireOrdered lt in
-    primBool ()
-  else rFail ("unsupported operator '" ++ op ++ "'")
+    lt
+  else
+    let _ = tyUnify lt (primInt ()) in
+    let _ = tyUnify rt (primInt ()) in
+    primInt ()
 
 inferUnOp e env =
   let t = inferExpr e.operand env in
@@ -3267,6 +3546,11 @@ tyCompatible a b =
       let nb = tyNode rb in
       if arrayGet na 1 != arrayGet nb 1 then 0
       else tyCompatibleLists (arrayGet na 2) (arrayGet nb 2) 0 (arrayLength (arrayGet na 2))
+    else if ka == TyApp && kb == TyApp then
+      let na = tyNode ra in
+      let nb = tyNode rb in
+      if tyCompatible (arrayGet na 1) (arrayGet nb 1) == 0 then 0
+      else tyCompatible (arrayGet na 2) (arrayGet nb 2)
     else if ka == TyTuple then
       let ia = arrayGet (tyNode ra) 1 in
       let ib = arrayGet (tyNode rb) 1 in
@@ -3398,9 +3682,7 @@ attachModuleSchemes info names sigs i n =
     let wrapper = mapGet info.miLocalVal name 0 in
     let _ =
       if mapHas sigs name then
-        let varmap = mapNew () in
-        let ty = resolveTyAst (mapGet sigs name 0) varmap in
-        let sc = tyGeneralize ty in
+        let sc = resolveTyScheme (mapGet sigs name 0) in
         setWrapperScheme wrapper sc
       else if wrapper.vk == 1 && wrapper.vobj.fiCheck == 1 then 0
       else setWrapperScheme wrapper (anyScheme ())
@@ -3423,10 +3705,14 @@ checkModuleBodies info names sigs i n =
     checkModuleBodies info names sigs (i + 1) n
 
 checkValDef name vi =
-  let expected = tyInstantiate (schemeBoxGet vi.viSchemeBox) 1 in
+  let inst = tyInstantiateScheme (schemeBoxGet vi.viSchemeBox) 1 in
+  let expected = inst.ty in
+  let prevCtx = tcCtxGet () in
+  let _ = tcCtxSet inst.constraints in
   let f = effPush () in
   let actual = inferExpr (arrayGet vi.viExprBox 0) (mapNew ()) in
   let _ = effPop () in
+  let _ = tcCtxSet prevCtx in
   let row = effFrameToRow f in
   if tyIsMainFn expected == 1 then
     let exp = tyResolve expected in
@@ -3789,9 +4075,12 @@ checkFuncDef name fi =
 checkFuncClausesDep name fi scheme cls i n =
   if i >= n then 0
   else
-    let expected = tyInstantiate scheme 1 in
+    let inst = tyInstantiateScheme scheme 1 in
+    let prevCtx = tcCtxGet () in
+    let _ = tcCtxSet inst.constraints in
     let clause = arrayGet cls i in
-    let _ = checkFuncClauseDep name fi clause expected fi.fiArity in
+    let _ = checkFuncClauseDep name fi clause inst.ty fi.fiArity in
+    let _ = tcCtxSet prevCtx in
     checkFuncClausesDep name fi scheme cls (i + 1) n
 
 checkFuncClauseDep name fi clause expected arity =
@@ -4104,25 +4393,39 @@ lookupClassInfo name =
   if mapHas gClasses simple then mapGet gClasses simple 0
   else rFail ("unknown class '" ++ name ++ "'")
 
+resolveParentConstraint pc =
+  lookupClassInfo pc.cClass
+
 declareClassDecl info decl =
   let pname = arrayGet decl.params 0 in
-  let cl = { clName = decl.name, clParam = pname, clModule = rName (), clMethods = arrayNew () } in
+  let parents = arrayNew () in
+  let pcs = decl.parentConstraints in
+  let _ = resolveParentConstraintList pcs parents 0 (arrayLength pcs) in
+  let cl = { clName = decl.name, clParam = pname, clModule = rName (), clMethods = arrayNew (), clParents = parents } in
   let _ = declareClassMethods cl info decl.methods 0 (arrayLength decl.methods) decl.exportFlag in
   let _ = mapSet gClasses decl.name cl in
   0
+
+resolveParentConstraintList pcs out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolveParentConstraint (arrayGet pcs i)) in
+    resolveParentConstraintList pcs out (i + 1) n
 
 declareClassMethods cl info methods i n exportFlag =
   if i >= n then 0
   else
     let md = arrayGet methods i in
-    let m = { meName = md.mName, meClass = cl, meTypeAst = md.mType, meArity = md.mArity, meSchemeBox = arrayNew () } in
+    let m = { meName = md.mName, meClass = cl, meTypeAst = md.mType, meArity = md.mArity, meSchemeBox = arrayNew (), meClassParamVar = 0 - 1 } in
     let varmap = mapNew () in
-    let _ = mapSet varmap cl.clParam (tyFreshVar ()) in
+    let cp = tyFreshVar () in
+    let _ = mapSet varmap cl.clParam cp in
     let ty = resolveTyAst md.mType varmap in
     let sc = tyGeneralize ty in
-    let _ = schemeBoxSet m.meSchemeBox sc in
-    let wrapper = wrapMethod m in
-    let _ = arrayPush cl.clMethods m in
+    let m2 = { m | meClassParamVar = cp } in
+    let _ = schemeBoxSet m2.meSchemeBox sc in
+    let wrapper = wrapMethod m2 in
+    let _ = arrayPush cl.clMethods m2 in
     let _ = mapSet (rScopeV ()) md.mName wrapper in
     let _ = if exportFlag == 1 then addExport info md.mName (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
     declareClassMethods cl info methods (i + 1) n exportFlag
@@ -4156,6 +4459,8 @@ typeKeyOf ty =
     let parts = arrayNew () in
     let _ = typeKeyArgs args 0 (arrayLength args) parts in
     if arrayLength args == 0 then name else name ++ "(" ++ cat (joinWith parts ",") ++ ")"
+  else if k == TyApp then
+    typeKeyOf (arrayGet (tyNode r) 1) ++ "(" ++ typeKeyOf (arrayGet (tyNode r) 2) ++ ")"
   else if k == TyRecord then
     let fields = arrayGet (tyNode r) 1 in
     let keys = mapKeys fields in
@@ -4173,6 +4478,8 @@ instanceMethodMatch im name =
   if im == name then 1
   else if name == "eq" && im == "==" then 1
   else if name == "==" && im == "eq" then 1
+  else if name == "/=" && im == "!=" then 1
+  else if name == "!=" && im == "/=" then 1
   else 0
 
 filterInstanceClauses entries name i n out =
@@ -4245,7 +4552,9 @@ createDerivingList info decl headTy derivings i n =
     let _ =
       if cname == "Eq" then
         let body = { k = EBinOp, op = "==", lhs = { k = EVar, name = "x" }, rhs = { k = EVar, name = "y" } } in
-        arrayPush entries { imName = "eq", imPats = arrayOf2 px py, imBody = body, imLine = decl.line }
+        let neqbody = { k = EBinOp, op = "!=", lhs = { k = EVar, name = "x" }, rhs = { k = EVar, name = "y" } } in
+        let _ = arrayPush entries { imName = "eq", imPats = arrayOf2 px py, imBody = body, imLine = decl.line } in
+        arrayPush entries { imName = "/=", imPats = arrayOf2 px py, imBody = neqbody, imLine = decl.line }
       else if cname == "Show" then
         let body = { k = EApp, fn = { k = EVar, name = "showValue" }, args = arrayOf1 { k = EVar, name = "x" } } in
         arrayPush entries { imName = "show", imPats = arrayOf1 px, imBody = body, imLine = decl.line }
@@ -4350,7 +4659,8 @@ collectLocalDecls decls i n info clausesMap clauseNames sigExport =
     collectLocalDecls decls (i + 1) n info clausesMap clauseNames sigExport
 
 isUnitFnSig ast =
-  if ast.k != StArrow then 0
+  if ast.k == StQual then isUnitFnSig ast.body
+  else if ast.k != StArrow then 0
   else if ast.implicit == 1 then 0
   else if ast.arg.k == StUnit then 1
   else if ast.arg.k == StName && ast.arg.name == "Unit" then 1
@@ -4544,6 +4854,769 @@ resolveAllModules i n =
   else
     let _ = resolveModule (arrayGet gLoadOrder i) in
     resolveAllModules (i + 1) n
+
+
+-- ---------------------------------------------------------------
+-- Type class monomorphization / specialization
+-- ---------------------------------------------------------------
+
+makeSpecReg () = mapNew ()
+gSpecReg = makeSpecReg ()
+gSpecLitVars = mapNew ()
+gSpecDoneBox = arrayOf1 0
+
+defaultSpecLitType ty =
+  let r = tyNormalize ty in
+  if tyKind r == TyVar then
+    let key = strFromInt r in
+    if mapHas gSpecLitVars key then
+      let _ = tyUnify r (primInt ()) in
+      primInt ()
+    else r
+  else r
+
+schemeHasConstraints box =
+  if arrayLength box == 0 then 0
+  else if arrayLength (arrayGet box 0).scConstraints > 0 then 1
+  else 0
+
+fiHasConstraints fi = schemeHasConstraints fi.fiSchemeBox
+viHasConstraints vi = schemeHasConstraints vi.viSchemeBox
+
+lookupInstanceRecord cl ty =
+  let r = tyNormalize ty in
+  let key = cl.clName ++ "|" ++ typeKeyOf r in
+  if mapHas gInstances key then
+    { ok = 1, inst = mapGet gInstances key 0 }
+  else if tyKind r == TyCon then
+    let name = arrayGet (tyNode r) 1 in
+    let pkey = cl.clName ++ "|" ++ name in
+    if mapHas gInstances pkey then
+      { ok = 1, inst = mapGet gInstances pkey 0 }
+    else { ok = 0, inst = 0 }
+  else { ok = 0, inst = 0 }
+
+lookupInstanceMethod classInfo ty methodName =
+  let lr = lookupInstanceRecord classInfo ty in
+  if lr.ok == 0 then
+    rFail ("no instance for class '" ++ classInfo.clName ++ "' at type '" ++ tyToString (tyNormalize ty) ++ "'")
+  else if mapHas lr.inst.inMethods methodName then
+    mapGet lr.inst.inMethods methodName 0
+  else
+    rFail ("instance for class '" ++ classInfo.clName ++ "' at type '" ++ typeKeyOf (tyNormalize ty) ++ "' is missing method '" ++ methodName ++ "'")
+
+findClassMethodIn cl methodName =
+  let ms = cl.clMethods in
+  findClassMethodInLoop ms methodName 0 (arrayLength ms)
+
+findClassMethodInLoop ms methodName i n =
+  if i >= n then
+    rFail ("class has no method '" ++ methodName ++ "'")
+  else
+    let m = arrayGet ms i in
+    if m.meName == methodName then m else findClassMethodInLoop ms methodName (i + 1) n
+
+findClassMethodInSafe cl methodName =
+  let ms = cl.clMethods in
+  findClassMethodInSafeLoop ms methodName 0 (arrayLength ms)
+
+findClassMethodInSafeLoop ms methodName i n =
+  if i >= n then 0
+  else
+    let m = arrayGet ms i in
+    if m.meName == methodName then m else findClassMethodInSafeLoop ms methodName (i + 1) n
+
+ctxFindClassType ctx target =
+  ctxFindClassTypeLoop ctx target 0 (arrayLength ctx)
+
+ctxFindClassTypeLoop ctx target i n =
+  if i >= n then { ok = 0, ty = 0 }
+  else
+    let c = arrayGet ctx i in
+    if classIsSubclassOf c.csClass target == 1 then
+      { ok = 1, ty = tyResolve c.csArg }
+    else ctxFindClassTypeLoop ctx target (i + 1) n
+
+ctxSatisfiesMethodClass ctx methodClass =
+  ctxFindClassType ctx methodClass
+
+specInstantiateMethod meth =
+  let inst = tyInstantiateScheme (schemeBoxGet meth.meSchemeBox) 0 in
+  let cpKey = strFromInt meth.meClassParamVar in
+  let cp = if mapHas inst.subst cpKey then mapGet inst.subst cpKey 0 else tyFreshVar () in
+  { ty = inst.ty, cp = cp, subst = inst.subst }
+
+applySpecArgTypes fty argTys i n =
+  if i >= n then fty
+  else
+    let info = tyApplyTypeInfo fty (arrayGet argTys i) in
+    applySpecArgTypes info.ret argTys (i + 1) n
+
+specMethodApply meth argTys argExprs ctx =
+  let mi = specInstantiateMethod meth in
+  let resTy = applySpecArgTypes mi.ty argTys 0 (arrayLength argTys) in
+  { ty = tyNormalize resTy, expr = { k = RMethodPoly, meth = meth, args = argExprs, cpVar = mi.cp } }
+
+specKeyParts vars subst out i n =
+  if i >= n then 0
+  else
+    let old = arrayGet vars i in
+    let key = strFromInt old in
+    let fresh = if mapHas subst key then mapGet subst key 0 else old in
+    let r = defaultSpecLitType (tyNormalize (tyResolve fresh)) in
+    let _ = arrayPush out (typeKeyOf r) in
+    specKeyParts vars subst out (i + 1) n
+
+specKeyFor fi inst =
+  let sc = schemeBoxGet fi.fiSchemeBox in
+  let parts = arrayNew () in
+  let _ = specKeyParts sc.scVars inst.subst parts 0 (arrayLength sc.scVars) in
+  strFromInt fi.fiId ++ "#" ++ cat (joinWith parts "|")
+
+buildCloneSubst vars subst =
+  let m = mapNew () in
+  let _ = buildCloneSubstLoop vars subst m 0 (arrayLength vars) in
+  m
+
+buildCloneSubstLoop vars subst m i n =
+  if i >= n then 0
+  else
+    let old = arrayGet vars i in
+    let key = strFromInt old in
+    let fresh = if mapHas subst key then mapGet subst key 0 else old in
+    let r = defaultSpecLitType (tyNormalize (tyResolve fresh)) in
+    let _ = mapSet m key r in
+    buildCloneSubstLoop vars subst m (i + 1) n
+
+cloneSpecConstraints orig out subMap i n =
+  if i >= n then 0
+  else
+    let c = arrayGet orig i in
+    let arg = tyNormalize (tyCloneSubst c.csArg subMap) in
+    let _ = arrayPush out { csClass = c.csClass, csArg = arg } in
+    cloneSpecConstraints orig out subMap (i + 1) n
+
+getOrCreateSpecClone fi inst =
+  let key = specKeyFor fi inst in
+  if mapHas gSpecReg key then mapGet gSpecReg key 0
+  else
+    let sc = schemeBoxGet fi.fiSchemeBox in
+    let subMap = buildCloneSubst sc.scVars inst.subst in
+    let cloneTy = tyNormalize (tyCloneSubst sc.scType subMap) in
+    let cloneCs = arrayNew () in
+    let _ = cloneSpecConstraints sc.scConstraints cloneCs subMap 0 (arrayLength sc.scConstraints) in
+    let cloneFi = makeFuncInfo (fi.fiName ++ "$spec") fi.fiModule fi.fiArity (freshFnId ()) in
+    let cloneScheme = makeScheme (arrayNew ()) cloneTy in
+    let _ = schemeBoxSet cloneFi.fiSchemeBox cloneScheme in
+    let _ = mapSet gSpecReg key cloneFi in
+    let _ = arrayPush gFuncs cloneFi in
+    let _ = specializeCloneClauses fi cloneFi cloneTy cloneCs in
+    cloneFi
+
+specializeCloneClauses origFi cloneFi cloneTy ctx =
+  let cls = origFi.fiClauses in
+  let _ = specializeCloneClauseLoop cls cloneFi cloneTy ctx 0 (arrayLength cls) in
+  0
+
+specializeCloneClauseLoop cls cloneFi cloneTy ctx i n =
+  if i >= n then 0
+  else
+    let cl = arrayGet cls i in
+    let paramTys = tyArrowArgs cloneTy cloneFi.fiArity in
+    let env = mapNew () in
+    let _ = inferPatList cl.rcPats paramTys 0 (arrayLength cl.rcPats) env in
+    let bodyRes = specExpr cl.rcBody env ctx in
+    let retTy = tyArrowResult cloneTy in
+    let _ = tySubsume bodyRes.ty retTy in
+    let bodyFinal = finalizeExpr bodyRes.expr ctx in
+    let _ = arrayPush cloneFi.fiClauses { rcPats = cl.rcPats, rcBody = bodyFinal } in
+    specializeCloneClauseLoop cls cloneFi cloneTy ctx (i + 1) n
+
+specConstrainedCall fi rawArgs env ctx =
+  let n = arrayLength rawArgs in
+  let argTys = arrayNew () in
+  let argExprs = arrayNew () in
+  let _ = specExprList rawArgs 0 n env ctx argTys argExprs in
+  let scheme = schemeBoxGet fi.fiSchemeBox in
+  let inst = tyInstantiateScheme scheme 0 in
+  let resTy = applySpecArgTypes inst.ty argTys 0 n in
+  let clone = getOrCreateSpecClone fi inst in
+  let resTy2 = defaultSpecLitType (tyNormalize resTy) in
+  { ty = resTy2, expr = { k = RApp, fn = { k = RTopFn, fn = clone }, args = argExprs } }
+
+specExprList exprs i n env ctx tys out =
+  if i >= n then 0
+  else
+    let r = specExpr (arrayGet exprs i) env ctx in
+    let _ = arrayPush tys r.ty in
+    let _ = arrayPush out r.expr in
+    specExprList exprs (i + 1) n env ctx tys out
+
+specMethodCallNode meth rawArgs env ctx =
+  let n = arrayLength rawArgs in
+  let argTys = arrayNew () in
+  let argExprs = arrayNew () in
+  let _ = specExprList rawArgs 0 n env ctx argTys argExprs in
+  specMethodApply meth argTys argExprs ctx
+
+specAppNode e env ctx =
+  if e.fn.k == RMethod then
+    specMethodCallNode e.fn.meth e.args env ctx
+  else if e.fn.k == RTopFn && fiHasConstraints e.fn.fn == 1 then
+    specConstrainedCall e.fn.fn e.args env ctx
+  else if e.fn.k == ROp then
+    let n = arrayLength e.args in
+    let argTys = arrayNew () in
+    let argExprs = arrayNew () in
+    let _ = specExprList e.args 0 n env ctx argTys argExprs in
+    let cty = tyInstantiate (schemeBoxGet e.fn.op.opSchemeBox) 0 in
+    let resTy = applySpecArgTypes cty argTys 0 n in
+    { ty = tyNormalize resTy, expr = { k = RApp, fn = e.fn, args = argExprs } }
+  else
+    let fnRes = specExpr e.fn env ctx in
+    let n = arrayLength e.args in
+    let argTys = arrayNew () in
+    let argExprs = arrayNew () in
+    let _ = specExprList e.args 0 n env ctx argTys argExprs in
+    let resTy = applySpecArgTypes fnRes.ty argTys 0 n in
+    { ty = tyNormalize resTy, expr = { k = RApp, fn = fnRes.expr, args = argExprs } }
+
+tySpecShortName ty = tyConShortName ty
+
+isBuiltinArithType ty =
+  let n = tySpecShortName ty in
+  n == "Int" || n == "Float"
+
+isBuiltinEqType ty =
+  let n = tySpecShortName ty in
+  n == "" || n == "Int" || n == "Float" || n == "String" || n == "Bool" || n == "Char" || n == "Unit"
+
+isBuiltinOrdType ty =
+  let n = tySpecShortName ty in
+  n == "" || n == "Int" || n == "Float" || n == "String" || n == "Char"
+
+specMakeMethodCall classSimple ty methodName argTys argExprs ctx =
+  let cl = lookupClassClass classSimple in
+  let meth = findClassMethodByName classSimple methodName in
+  specMethodApply meth argTys argExprs ctx
+
+specBinOpNode e env ctx =
+  let op = e.op in
+  if op == ">>=" then
+    let lhs = specExpr e.lhs env ctx in
+    let rhs = specExpr e.rhs env ctx in
+    let meth = findClassMethodByName "Monad" ">>=" in
+    specMethodApply meth (arrayOf2 lhs.ty rhs.ty) (arrayOf2 lhs.expr rhs.expr) ctx
+  else if op == "&&" || op == "||" then
+    let lhs = specExpr e.lhs env ctx in
+    let rhs = specExpr e.rhs env ctx in
+    let _ = tyUnify lhs.ty (primBool ()) in
+    let _ = tyUnify rhs.ty (primBool ()) in
+    { ty = primBool (), expr = { k = RBinOp, op = op, lhs = lhs.expr, rhs = rhs.expr } }
+  else if op == "++" then
+    let lhs = specExpr e.lhs env ctx in
+    let rhs = specExpr e.rhs env ctx in
+    let _ = tyUnify lhs.ty (primString ()) in
+    let _ = tyUnify rhs.ty (primString ()) in
+    { ty = primString (), expr = { k = RBinOp, op = op, lhs = lhs.expr, rhs = rhs.expr } }
+  else if op == "%" then
+    let lhs = specExpr e.lhs env ctx in
+    let rhs = specExpr e.rhs env ctx in
+    let _ = tyUnify lhs.ty (primInt ()) in
+    let _ = tyUnify rhs.ty (primInt ()) in
+    { ty = primInt (), expr = { k = RBinOp, op = op, lhs = lhs.expr, rhs = rhs.expr } }
+  else if op == "==" || op == "!=" then
+    specEqBinOp e env ctx
+  else if op == "<" || op == "<=" || op == ">" || op == ">=" then
+    specOrdBinOp e env ctx
+  else if op == "+" || op == "-" || op == "*" || op == "/" then
+    specNumBinOp e env ctx
+  else rFail ("unsupported operator '" ++ op ++ "'")
+
+specEqBinOp e env ctx =
+  let lhs = specExpr e.lhs env ctx in
+  let rhs = specExpr e.rhs env ctx in
+  let _ = tyUnify lhs.ty rhs.ty in
+  let rt = tyNormalize lhs.ty in
+  if isBuiltinEqType rt then
+    { ty = primBool (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+  else
+    let cl = lookupClassClass "Eq" in
+    let lr = lookupInstanceRecord cl rt in
+    if lr.ok == 0 then
+      { ty = primBool (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+    else
+      let mname = if e.op == "!=" then "/=" else e.op in
+      let m = findClassMethodInSafe cl mname in
+      if m == 0 then
+        { ty = primBool (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+      else
+        let call = specMethodApply m (arrayOf2 lhs.ty rhs.ty) (arrayOf2 lhs.expr rhs.expr) ctx in
+        { ty = primBool (), expr = call.expr }
+
+specOrdBinOp e env ctx =
+  let lhs = specExpr e.lhs env ctx in
+  let rhs = specExpr e.rhs env ctx in
+  let _ = tyUnify lhs.ty rhs.ty in
+  let rt = tyNormalize lhs.ty in
+  if isBuiltinOrdType rt then
+    { ty = primBool (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+  else
+    let cl = lookupClassClass "Ord" in
+    let lr = lookupInstanceRecord cl rt in
+    if lr.ok == 0 then
+      { ty = primBool (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+    else
+      let m = findClassMethodByName "Ord" e.op in
+      let call = specMethodApply m (arrayOf2 lhs.ty rhs.ty) (arrayOf2 lhs.expr rhs.expr) ctx in
+      { ty = primBool (), expr = call.expr }
+
+specNumBinOp e env ctx =
+  let lhs = specExpr e.lhs env ctx in
+  let rhs = specExpr e.rhs env ctx in
+  let _ = tyUnify lhs.ty rhs.ty in
+  let rt = tyNormalize lhs.ty in
+  let n = tySpecShortName rt in
+  if n == "Int" then
+    { ty = primInt (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+  else if n == "Float" then
+    { ty = primFloat (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+  else if n == "" then
+    let _ = tyUnify rt (primInt ()) in
+    { ty = primInt (), expr = { k = RBinOp, op = e.op, lhs = lhs.expr, rhs = rhs.expr } }
+  else
+    let cl = lookupClassClass "Num" in
+    let lr = lookupInstanceRecord cl rt in
+    if lr.ok == 0 then
+      rFail ("no Num instance for operator '" ++ e.op ++ "' at type '" ++ tyToString rt ++ "'")
+    else
+      let m = findClassMethodByName "Num" e.op in
+      let call = specMethodApply m (arrayOf2 lhs.ty rhs.ty) (arrayOf2 lhs.expr rhs.expr) ctx in
+      { ty = rt, expr = call.expr }
+
+specExpr e env ctx =
+  let k = e.k in
+  if k == RInt then
+    let tv = tyFreshVar () in
+    let _ = mapSet gSpecLitVars (strFromInt tv) 1 in
+    { ty = tv, expr = { k = RIntLit, v = e.v, tyVar = tv } }
+  else if k == RChar then { ty = primChar (), expr = e }
+  else if k == RFloat then { ty = primFloat (), expr = e }
+  else if k == RString then { ty = primString (), expr = e }
+  else if k == RInterp then specInterp e env ctx
+  else if k == RVar then { ty = envGet env e.id, expr = e }
+  else if k == RTopFn then
+    { ty = tyInstantiate (schemeBoxGet e.fn.fiSchemeBox) 0, expr = e }
+  else if k == RTopVal then
+    { ty = tyInstantiate (schemeBoxGet e.val.viSchemeBox) 0, expr = e }
+  else if k == RConRef then
+    { ty = tyInstantiate (schemeBoxGet e.ctor.ciSchemeBox) 0, expr = e }
+  else if k == RBuiltin then
+    { ty = tyInstantiate (builtinScheme e.info) 0, expr = e }
+  else if k == RMethod then
+    { ty = tyInstantiate (schemeBoxGet e.meth.meSchemeBox) 0, expr = e }
+  else if k == ROp then
+    { ty = tyInstantiate (schemeBoxGet e.op.opSchemeBox) 0, expr = e }
+  else if k == RApp then specAppNode e env ctx
+  else if k == RLam then specLambda e env ctx
+  else if k == RLet then
+    let rhs = specExpr e.rhs env ctx in
+    let env2 = mapCopy env in
+    let _ = mapSet env2 (strFromInt e.id) rhs.ty in
+    let body = specExpr e.body env2 ctx in
+    { ty = body.ty, expr = { k = RLet, id = e.id, rhs = rhs.expr, body = body.expr } }
+  else if k == RIf then
+    let cond = specExpr e.cond env ctx in
+    let _ = tyUnify cond.ty (primBool ()) in
+    let th = specExpr e.thenE env ctx in
+    let el = specExpr e.elseE env ctx in
+    let _ = tyUnify th.ty el.ty in
+    { ty = tyNormalize th.ty, expr = { k = RIf, cond = cond.expr, thenE = th.expr, elseE = el.expr } }
+  else if k == RCase then specCase e env ctx
+  else if k == RRecord then specRecord e env ctx
+  else if k == RRecordUpdate then specRecordUpdate e env ctx
+  else if k == RProj then
+    let base = specExpr e.base env ctx in
+    let ty = tyProjField base.ty e.label in
+    { ty = ty, expr = { k = RProj, base = base.expr, fid = e.fid, label = e.label } }
+  else if k == RTuple then
+    let items = e.items in
+    let n = arrayLength items in
+    let tys = arrayNew () in
+    let exprs = arrayNew () in
+    let _ = specExprList items 0 n env ctx tys exprs in
+    { ty = tyTupleId tys, expr = { k = RTuple, items = exprs } }
+  else if k == RBinOp then specBinOpNode e env ctx
+  else if k == RUnOp then
+    let operand = specExpr e.operand env ctx in
+    let rt = tyNormalize operand.ty in
+    let n = tySpecShortName rt in
+    if n == "Float" then { ty = primFloat (), expr = { k = RUnOp, op = e.op, operand = operand.expr } }
+    else
+      let _ = tyUnify operand.ty (primInt ()) in
+      { ty = primInt (), expr = { k = RUnOp, op = e.op, operand = operand.expr } }
+  else if k == RArg then { ty = primAny (), expr = e }
+  else if k == RAnnot then
+    let inner = specExpr e.expr env ctx in
+    let expected = resolveTyAst e.tyAst (mapNew ()) in
+    let _ = tySubsume inner.ty expected in
+    { ty = expected, expr = { k = RAnnot, expr = inner.expr, tyAst = e.tyAst } }
+  else if k == RImpossible then
+    { ty = tyFreshVar (), expr = e }
+  else if k == RHandle then
+    { ty = inferExpr e env, expr = e }
+  else rFail ("internal: unsupported expression in specialization " ++ strFromInt k)
+
+specInterp e env ctx =
+  let parts = e.parts in
+  let n = arrayLength parts in
+  let out = arrayNew () in
+  let _ = specInterpLoop parts 0 n env ctx out in
+  { ty = primString (), expr = { k = RInterp, parts = out } }
+
+specInterpLoop parts i n env ctx out =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ =
+      if p.pk == 0 then arrayPush out { pk = 0, pv = p.pv }
+      else
+        let r = specExpr p.pv env ctx in
+        let _ = tyRequireStringable r.ty in
+        arrayPush out { pk = 1, pv = r.expr }
+    in
+    specInterpLoop parts (i + 1) n env ctx out
+
+specLambda e env ctx =
+  if e.handler == 1 then { ty = inferExpr e env, expr = e }
+  else
+    let pids = e.paramIds in
+    let n = arrayLength pids in
+    let env2 = mapCopy env in
+    let tys = arrayNew () in
+    let _ = specLamParams pids tys 0 n env2 in
+    let body = specExpr e.body env2 ctx in
+    let lid = freshLamId () in
+    { ty = tyArrowChain tys body.ty 0, expr = { k = RLam, paramIds = pids, body = body.expr, lid = lid, handler = 0 } }
+
+specLamParams pids tys i n env =
+  if i >= n then 0
+  else
+    let id = arrayGet pids i in
+    let t = tyFreshVar () in
+    let _ = arrayPush tys t in
+    let _ = mapSet env (strFromInt id) t in
+    specLamParams pids tys (i + 1) n env
+
+specCase e env ctx =
+  let scrut = specExpr e.scrut env ctx in
+  let result = tyFreshVar () in
+  let alts = e.alts in
+  let n = arrayLength alts in
+  let out = arrayNew () in
+  let _ = specCaseAlts alts 0 n scrut.ty result env ctx out in
+  { ty = tyNormalize result, expr = { k = RCase, scrut = scrut.expr, alts = out } }
+
+specCaseAlts alts i n scrutTy result env ctx out =
+  if i >= n then 0
+  else
+    let alt = arrayGet alts i in
+    if alt.rbody.k == RImpossible then
+      let _ = arrayPush out { rpat = alt.rpat, rbody = alt.rbody } in
+      specCaseAlts alts (i + 1) n scrutTy result env ctx out
+    else
+      let env2 = mapCopy env in
+      let _ = inferPat alt.rpat scrutTy env2 in
+      let body = specExpr alt.rbody env2 ctx in
+      let _ = tyUnify result body.ty in
+      let _ = arrayPush out { rpat = alt.rpat, rbody = body.expr } in
+      specCaseAlts alts (i + 1) n scrutTy result env ctx out
+
+specRecord e env ctx =
+  let fields = e.fields in
+  let n = arrayLength fields in
+  let fmap = mapNew () in
+  let out = arrayNew () in
+  let _ = specRecordFields fields 0 n env ctx fmap out in
+  { ty = tyRecordId fmap 0, expr = { k = RRecord, fields = out } }
+
+specRecordFields fields i n env ctx fmap out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let r = specExpr f.val env ctx in
+    let _ = mapSet fmap f.label r.ty in
+    let _ = arrayPush out { fid = f.fid, label = f.label, val = r.expr } in
+    specRecordFields fields (i + 1) n env ctx fmap out
+
+specRecordUpdate e env ctx =
+  let base = specExpr e.base env ctx in
+  let fields = e.fields in
+  let n = arrayLength fields in
+  let out = arrayNew () in
+  let _ = specUpdateFields fields 0 n env ctx base.ty out in
+  { ty = base.ty, expr = { k = RRecordUpdate, base = base.expr, fields = out } }
+
+specUpdateFields fields i n env ctx baseTy out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let r = specExpr f.val env ctx in
+    let _ = constrainUpdateField baseTy f.label r.ty in
+    let _ = arrayPush out { fid = f.fid, label = f.label, val = r.expr } in
+    specUpdateFields fields (i + 1) n env ctx baseTy out
+
+finalizeExpr e ctx =
+  let k = e.k in
+  if k == RIntLit then finalizeIntLit e ctx
+  else if k == RMethodPoly then finalizeMethodPoly e ctx
+  else if k == RApp then
+    { k = RApp, fn = finalizeExpr e.fn ctx, args = finalizeExprList e.args 0 (arrayLength e.args) ctx }
+  else if k == RLet then
+    { k = RLet, id = e.id, rhs = finalizeExpr e.rhs ctx, body = finalizeExpr e.body ctx }
+  else if k == RIf then
+    { k = RIf, cond = finalizeExpr e.cond ctx, thenE = finalizeExpr e.thenE ctx, elseE = finalizeExpr e.elseE ctx }
+  else if k == RCase then
+    { k = RCase, scrut = finalizeExpr e.scrut ctx, alts = finalizeExprAlts e.alts 0 (arrayLength e.alts) ctx }
+  else if k == RLam then
+    { k = RLam, paramIds = e.paramIds, body = finalizeExpr e.body ctx, lid = e.lid, handler = e.handler }
+  else if k == RRecord then
+    { k = RRecord, fields = finalizeExprFields e.fields 0 (arrayLength e.fields) ctx }
+  else if k == RRecordUpdate then
+    { k = RRecordUpdate, base = finalizeExpr e.base ctx, fields = finalizeExprFields e.fields 0 (arrayLength e.fields) ctx }
+  else if k == RProj then
+    { k = RProj, base = finalizeExpr e.base ctx, fid = e.fid, label = e.label }
+  else if k == RTuple then
+    { k = RTuple, items = finalizeExprList e.items 0 (arrayLength e.items) ctx }
+  else if k == RBinOp then
+    { k = RBinOp, op = e.op, lhs = finalizeExpr e.lhs ctx, rhs = finalizeExpr e.rhs ctx }
+  else if k == RUnOp then
+    { k = RUnOp, op = e.op, operand = finalizeExpr e.operand ctx }
+  else if k == RAnnot then
+    { k = RAnnot, expr = finalizeExpr e.expr ctx, tyAst = e.tyAst }
+  else if k == RInterp then
+    { k = RInterp, parts = finalizeInterpParts e.parts 0 (arrayLength e.parts) ctx }
+  else if k == RHandle then
+    { k = RHandle, compLam = finalizeExpr e.compLam ctx, retLam = finalizeExpr e.retLam ctx, clauses = finalizeHandleClauses e.clauses 0 (arrayLength e.clauses) ctx }
+  else e
+
+finalizeExprList exprs i n ctx =
+  let out = arrayNew () in
+  let _ = finalizeExprListInto exprs 0 n ctx out in
+  out
+
+finalizeExprListInto exprs i n ctx out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (finalizeExpr (arrayGet exprs i) ctx) in
+    finalizeExprListInto exprs (i + 1) n ctx out
+
+finalizeExprAlts alts i n ctx =
+  let out = arrayNew () in
+  let _ = finalizeExprAltsInto alts 0 n ctx out in
+  out
+
+finalizeExprAltsInto alts i n ctx out =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let _ = arrayPush out { rpat = a.rpat, rbody = finalizeExpr a.rbody ctx } in
+    finalizeExprAltsInto alts (i + 1) n ctx out
+
+finalizeExprFields fields i n ctx =
+  let out = arrayNew () in
+  let _ = finalizeExprFieldsInto fields 0 n ctx out in
+  out
+
+finalizeExprFieldsInto fields i n ctx out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = arrayPush out { fid = f.fid, label = f.label, val = finalizeExpr f.val ctx } in
+    finalizeExprFieldsInto fields (i + 1) n ctx out
+
+finalizeInterpParts parts i n ctx =
+  let out = arrayNew () in
+  let _ = finalizeInterpPartsInto parts 0 n ctx out in
+  out
+
+finalizeInterpPartsInto parts i n ctx out =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ =
+      if p.pk == 0 then arrayPush out { pk = 0, pv = p.pv }
+      else arrayPush out { pk = 1, pv = finalizeExpr p.pv ctx }
+    in
+    finalizeInterpPartsInto parts (i + 1) n ctx out
+
+finalizeHandleClauses clauses i n ctx =
+  let out = arrayNew () in
+  let _ = finalizeHandleClausesInto clauses 0 n ctx out in
+  out
+
+finalizeHandleClausesInto clauses i n ctx out =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let _ = arrayPush out { hcKind = cl.hcKind, hcOp = cl.hcOp, hcLambda = finalizeExpr cl.hcLambda ctx } in
+    finalizeHandleClausesInto clauses (i + 1) n ctx out
+
+finalizeIntLit e ctx =
+  let r = tyNormalize (tyResolve e.tyVar) in
+  let n = tySpecShortName r in
+  if n == "" || n == "Int" || n == "Float" || n == "Nat" then
+    { k = RInt, v = e.v }
+  else
+    let cl = lookupClassClass "FromInt" in
+    let wrapper = lookupInstanceMethod cl r "fromInt" in
+    { k = RApp, fn = { k = RTopFn, fn = wrapper.vobj }, args = arrayOf1 { k = RInt, v = e.v } }
+
+finalizeMethodPoly e ctx =
+  let r0 = defaultSpecLitType (tyNormalize (tyResolve e.cpVar)) in
+  let r =
+    if tyKind r0 == TyVar || tyKind r0 == TyRigid || tyKind r0 == TyAny then
+      let found = ctxSatisfiesMethodClass ctx e.meth.meClass in
+      if found.ok == 1 then tyNormalize found.ty else r0
+    else r0
+  in
+  let wrapper = lookupInstanceMethod e.meth.meClass r e.meth.meName in
+  let args = finalizeExprList e.args 0 (arrayLength e.args) ctx in
+  { k = RApp, fn = { k = RTopFn, fn = wrapper.vobj }, args = args }
+
+-- ---------------- specialization driver ----------------
+
+exprHasConstrainedCall e =
+  let k = e.k in
+  if k == RTopFn then fiHasConstraints e.fn
+  else if k == RApp then
+    let a = exprHasConstrainedCall e.fn in
+    if a == 1 then 1 else exprHasConstrainedCallList e.args 0 (arrayLength e.args)
+  else if k == RLet then
+    let a = exprHasConstrainedCall e.rhs in
+    if a == 1 then 1 else exprHasConstrainedCall e.body
+  else if k == RIf then
+    let a = exprHasConstrainedCall e.cond in
+    if a == 1 then 1 else if exprHasConstrainedCall e.thenE == 1 then 1 else exprHasConstrainedCall e.elseE
+  else if k == RCase then
+    let a = exprHasConstrainedCall e.scrut in
+    if a == 1 then 1 else exprHasConstrainedAlts e.alts 0 (arrayLength e.alts)
+  else if k == RLam then exprHasConstrainedCall e.body
+  else if k == RRecord then exprHasConstrainedFields e.fields 0 (arrayLength e.fields)
+  else if k == RRecordUpdate then
+    let a = exprHasConstrainedCall e.base in
+    if a == 1 then 1 else exprHasConstrainedFields e.fields 0 (arrayLength e.fields)
+  else if k == RProj then exprHasConstrainedCall e.base
+  else if k == RTuple then exprHasConstrainedCallList e.items 0 (arrayLength e.items)
+  else if k == RBinOp then
+    let a = exprHasConstrainedCall e.lhs in
+    if a == 1 then 1 else exprHasConstrainedCall e.rhs
+  else if k == RUnOp then exprHasConstrainedCall e.operand
+  else if k == RAnnot then exprHasConstrainedCall e.expr
+  else if k == RInterp then exprHasConstrainedInterp e.parts 0 (arrayLength e.parts)
+  else if k == RHandle then
+    let a = exprHasConstrainedCall e.compLam in
+    if a == 1 then 1 else if exprHasConstrainedCall e.retLam == 1 then 1 else exprHasConstrainedHandle e.clauses 0 (arrayLength e.clauses)
+  else 0
+
+exprHasConstrainedCallList arr i n =
+  if i >= n then 0
+  else if exprHasConstrainedCall (arrayGet arr i) == 1 then 1
+  else exprHasConstrainedCallList arr (i + 1) n
+
+exprHasConstrainedAlts alts i n =
+  if i >= n then 0
+  else if exprHasConstrainedCall (arrayGet alts i).rbody == 1 then 1
+  else exprHasConstrainedAlts alts (i + 1) n
+
+exprHasConstrainedFields fields i n =
+  if i >= n then 0
+  else if exprHasConstrainedCall (arrayGet fields i).val == 1 then 1
+  else exprHasConstrainedFields fields (i + 1) n
+
+exprHasConstrainedInterp parts i n =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    if p.pk == 1 && exprHasConstrainedCall p.pv == 1 then 1
+    else exprHasConstrainedInterp parts (i + 1) n
+
+exprHasConstrainedHandle clauses i n =
+  if i >= n then 0
+  else if exprHasConstrainedCall (arrayGet clauses i).hcLambda == 1 then 1
+  else exprHasConstrainedHandle clauses (i + 1) n
+
+funcHasConstrainedCall fi =
+  let cls = fi.fiClauses in
+  funcHasConstrainedCallLoop cls 0 (arrayLength cls)
+
+funcHasConstrainedCallLoop cls i n =
+  if i >= n then 0
+  else if exprHasConstrainedCall (arrayGet cls i).rcBody == 1 then 1
+  else funcHasConstrainedCallLoop cls (i + 1) n
+
+rewriteFunctionInPlace fi =
+  let scheme = schemeBoxGet fi.fiSchemeBox in
+  let ctx = arrayNew () in
+  let cls = fi.fiClauses in
+  let _ = rewriteFunctionClauses fi scheme ctx cls 0 (arrayLength cls) in
+  0
+
+rewriteFunctionClauses fi scheme ctx cls i n =
+  if i >= n then 0
+  else
+    let inst = tyInstantiateScheme scheme 0 in
+    let cl = arrayGet cls i in
+    let paramTys = tyArrowArgs inst.ty fi.fiArity in
+    let env = mapNew () in
+    let _ = inferPatList cl.rcPats paramTys 0 (arrayLength cl.rcPats) env in
+    let bodyRes = specExpr cl.rcBody env ctx in
+    let retTy = tyArrowResult inst.ty in
+    let _ = tySubsume bodyRes.ty retTy in
+    let bodyFinal = finalizeExpr bodyRes.expr ctx in
+    let _ = arraySet fi.fiClauses i { rcPats = cl.rcPats, rcBody = bodyFinal } in
+    rewriteFunctionClauses fi scheme ctx cls (i + 1) n
+
+rewriteValueInPlace vi =
+  let scheme = schemeBoxGet vi.viSchemeBox in
+  let inst = tyInstantiateScheme scheme 0 in
+  let ctx = arrayNew () in
+  let res = specExpr (arrayGet vi.viExprBox 0) (mapNew ()) ctx in
+  let finalExpr = finalizeExpr res.expr ctx in
+  arraySet vi.viExprBox 0 finalExpr
+
+monoRewriteFns i n =
+  if i >= n then 0
+  else
+    let fi = arrayGet gFuncs i in
+    let _ =
+      if fiHasConstraints fi == 1 then 0
+      else if schemeBoxHas fi.fiSchemeBox == 1 && funcHasConstrainedCall fi == 1 then
+        rewriteFunctionInPlace fi
+      else 0
+    in
+    monoRewriteFns (i + 1) n
+
+monoRewriteVals i n =
+  if i >= n then 0
+  else
+    let vi = arrayGet gVals i in
+    let _ =
+      if viHasConstraints vi == 1 then 0
+      else if schemeBoxHas vi.viSchemeBox == 1 && exprHasConstrainedCall (arrayGet vi.viExprBox 0) == 1 then
+        rewriteValueInPlace vi
+      else 0
+    in
+    monoRewriteVals (i + 1) n
+
+monomorphizeProgram () =
+  if arrayGet gSpecDoneBox 0 == 1 then 0
+  else
+    let _ = arraySet gSpecDoneBox 0 1 in
+    let fnN = arrayLength gFuncs in
+    let valN = arrayLength gVals in
+    let _ = monoRewriteFns 0 fnN in
+    monoRewriteVals 0 valN
 
 -- ---------------------------------------------------------------
 -- Codegen
@@ -5596,6 +6669,7 @@ emitBinOp e =
 -- ---------------- top-level C generation ----------------
 
 generateProgramC () =
+  let _ = monomorphizeProgram () in
   let _ = computeReachability () in
   let _ = if splitN () > 0 then prepareSplitGroups () else 0 in
   let _ = collectLambdas () in

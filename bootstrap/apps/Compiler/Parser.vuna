@@ -320,7 +320,8 @@ export parseRecordPatFields fields isOpen =
 -- ---------------- expression parser ----------------
 
 export baseOpPrec op =
-  if op == "||" then 1
+  if op == ">>=" then 1
+  else if op == "||" then 1
   else if op == "&&" then 2
   else if op == "==" || op == "!=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
   else if op == "::" then 4
@@ -340,6 +341,7 @@ export operatorPrec op =
 
 export operatorAssoc op =
   if op == "::" then 1
+  else if op == ">>=" then 1
   else if mapHas gFixities op then (mapGet gFixities op 0) % 4
   else 0
 
@@ -1104,9 +1106,29 @@ export parseEffectRowArgs () =
 export parseType () =
   let idx = findConstraintArrowIdx () in
   if idx >= 0 then
-    let _ = pset 1 (idx + 1) in
-    parseTypeArrow ()
+    let cs = arrayNew () in
+    let _ = parseConstraintList cs in
+    let _ = expectSym "=>" in
+    let body = parseTypeArrow () in
+    { k = StQual, constraints = cs, body = body }
   else parseTypeArrow ()
+
+export parseConstraintList cs =
+  if isSym "=>" then 0
+  else
+    let cls = parseQualifiedName () in
+    let args = arrayNew () in
+    let _ = parseConstraintArgs args in
+    let _ = arrayPush cs { cClass = cls, cArgs = args } in
+    let _ = if acceptSym "," == 1 then parseConstraintList cs else 0 in
+    0
+
+export parseConstraintArgs args =
+  if isSym "=>" || isSym "," then 0
+  else if typeAtomStart () == 1 then
+    let _ = arrayPush args (parseTypeAtom ()) in
+    parseConstraintArgs args
+  else 0
 
 export findConstraintArrowIdx () =
   let tokens = pget 0 in
@@ -1247,7 +1269,8 @@ export skipTypeRowLoop depth =
     skipTypeRowLoop depth
 
 export arrowChainArity ty =
-  if ty.k != StArrow then 0
+  if ty.k == StQual then arrowChainArity ty.body
+  else if ty.k != StArrow then 0
   else if ty.implicit == 1 then arrowChainArity ty.ret
   else 1 + arrowChainArity ty.ret
 
@@ -1570,6 +1593,9 @@ export parseTypeAliasParenParams params =
 
 export parseClassParams params =
   if isKw "where" then 0
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    parseClassParams params
   else if (pcur ()).tk == TkIdent then
     let _ = arrayPush params (expectIdent ()) in
     parseClassParams params
@@ -1580,7 +1606,7 @@ export parseClassMethods methods =
   else if (pcur ()).tk == TkEof then perr "unterminated class declaration"
   else
     let line = (pcur ()).tl in
-    let mname = expectIdent () in
+    let mname = parseDeclName () in
     let _ = expectSym ":" in
     let mty = parseType () in
     let arity = arrowChainArity mty in
@@ -1589,9 +1615,35 @@ export parseClassMethods methods =
     let _ = pskipNewlines () in
     parseClassMethods methods
 
+export findClassParentArrowIdx () =
+  let tokens = pget 0 in
+  findClassParentArrowIdxGo tokens (pget 1) (arrayLength tokens) 0
+
+export findClassParentArrowIdxGo tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if depth <= 0 && (t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof) then 0 - 1
+    else if depth <= 0 && t.tk == TkIdent && t.tv == "where" then 0 - 1
+    else if depth == 0 && t.tk == TkSym && t.tv == "=>" then i
+    else if t.tk == TkSym && (t.tv == "(" || t.tv == "{" || t.tv == "[") then
+      findClassParentArrowIdxGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (t.tv == ")" || t.tv == "}" || t.tv == "]") then
+      findClassParentArrowIdxGo tokens (i + 1) n (depth - 1)
+    else findClassParentArrowIdxGo tokens (i + 1) n depth
+
 export parseClass exportFlag line =
   let _ = expectKw "class" in
+  let parentCs = arrayNew () in
+  let pidx = findClassParentArrowIdx () in
+  let _ =
+    if pidx >= 0 then
+      let _ = parseConstraintList parentCs in
+      expectSym "=>"
+    else 0
+  in
   let name = expectIdent () in
+  let _ = if isSym "(" then skipBalancedFromCurrent "(" ")" else 0 in
   let params = arrayNew () in
   let _ = parseClassParams params in
   let _ = if arrayLength params != 1 then perr "class declarations require exactly one type parameter" else 0 in
@@ -1604,7 +1656,7 @@ export parseClass exportFlag line =
   let _ = parseClassMethods methods in
   let _ = if (pcur ()).tk != TkDedent then perr "unterminated class declaration" else 0 in
   let _ = padvance () in
-  { k = DClass, name = name, params = params, methods = methods, exportFlag = exportFlag, line = line }
+  { k = DClass, name = name, params = params, parentConstraints = parentCs, methods = methods, exportFlag = exportFlag, line = line }
 
 export parseInstanceMethods methods =
   if (pcur ()).tk == TkDedent then 0

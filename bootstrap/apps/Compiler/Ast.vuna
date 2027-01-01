@@ -58,6 +58,7 @@ export data SurfaceTypeKind(..) where
   StEffRow : SurfaceTypeKind
   StSigma : SurfaceTypeKind
   StEq : SurfaceTypeKind
+  StQual : SurfaceTypeKind
 
 -- Internal type node kinds (B2 type checker)
 export data InternalTypeKind(..) where
@@ -70,6 +71,7 @@ export data InternalTypeKind(..) where
   TyRigid : InternalTypeKind
   TyRow : InternalTypeKind
   TyTermCon : InternalTypeKind
+  TyApp : InternalTypeKind
 
 -- Effect-operation / handler kinds (typed ADT; mapped to ints at runtime ABI)
 export data HandlerKind(..) where
@@ -160,3 +162,5 @@ export data ResolvedKind(..) where
   RImpossible : ResolvedKind
   RChar : ResolvedKind
   RFloat : ResolvedKind
+  RIntLit : ResolvedKind
+  RMethodPoly : ResolvedKind

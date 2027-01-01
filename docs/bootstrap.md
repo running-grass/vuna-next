@@ -84,8 +84,9 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
   多重量、依赖索引与终止/覆盖。
 - `axiom name : Type` 仅作为类型声明占位被解析，不产生运行时实体。
 - `effect name`：缩进块声明效应操作，语法见下文“B3 效应系统”。
-- 不支持：`class` / `instance` / `deriving` / 一等 `handler` 值 / `effect` 参数等
-  （部分明确报错）。
+- 不支持：一等 `handler` 值（旧 B0/B1 边界；B6 第九阶段已支持）、`effect` 参数
+  （B6 第九阶段已支持）等历史边界；`class` / `instance` / `deriving` 已在 B6
+  第五/十五阶段支持（单参数类型类 + 单态化特化）。
 
 ## 布局与表达式
 
@@ -410,9 +411,9 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - `deriving (Eq, Show)` 可写在 `data` 块后（顶格或缩进均可）；`Eq` 脱糖为
     `x == y` 结构相等，`Show` 脱糖为内建 `showValue` 结构打印；同时 Prelude 提供
     `Eq`/`Show` 类及 `Int`/`String`/`Bool`/`Unit` 实例；
-  - 当前限制：只支持单参数 class、具体实例头（不支持 `instance Eq a => Eq (List a)`）、
-    方法调用必须在带签名的定义（或实例方法）体内解析、无默认方法实现；
-  - 正例 `tests/cases/21_b6_typeclasses.vuna`。
+  - 基础实现（第五阶段）；第十五阶段扩展了运算符方法名、多约束、父类约束、
+    参数化类型构造子实例头与泛型单态化，详见第十五阶段；
+  - 正例 `tests/cases/21_b6_typeclasses.vuna`、`tests/cases/30_typeclass_mono.vuna`。
 - **命名字段构造子 `C@{...}`**（第六阶段）：
   - `data` 构造子声明可写 `C@{ x : T1, y : T2 } : R`，运行时仍按字段顺序存储；
   - 表达式 `C@{ y = ..., x = ... }` 按声明字段名重排为位置参数，记录类型也支持
@@ -490,9 +491,8 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `Base.Container.Array/Map/Queue/Ref/Borrow/MutArray/MutDynArray/Arena`、
     `Base.Effect.St`、`Base.Mut`），用 vuna-next 语法实现 vuna `Base` 的 API 子集；
     运行 vuna bench 时用 `--root` 指向仓库根（跨包 helper 需放入 `<root>/lib/CrossPkg/`）；
-  - vuna bench 93 个程序中对 golden 通过 **91/93**；剩余 `class_num`（`Num`/`FromInt`
-    运算符方法与字面量重载、多约束）与 `class_hkt`（`Functor`/`Applicative`/`Monad`
-    父类约束、高阶 kind 与 `pure` 字典传递）尚未支持；
+  - 当时 vuna bench 93 个程序中对 golden 通过 **91/93**；剩余 `class_num` 与
+    `class_hkt` 已在第十五阶段通过单态化类型类支持补齐，现为 **93/93**；
   - 正例新增 `tests/cases/29_bench_compat.vuna`（花括号 handler、`newtype =`、
     互递归尾调用、多行调用参数、`Nat` 运行时）。
 - **编译规模优化与源码渐进切分**（第十三阶段）：
@@ -521,8 +521,28 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     顶层函数/值所在组；构造子全局/函数、`vn_init` 与 `main` 放入 group 0；公共头文件
     提供 `extern` 构造子全局、`static inline vn_bool` 与全部非 `static` 函数原型；
   - `scripts/check-selfhost.sh` 增加 4 组 split C 固定点校验。
+- **类型类、运算符/字面量重载、HKT 与单态化（第十五阶段）**：
+  - 语法：类方法支持括号运算符名（`(+)`、`(==)`、`(>>=)` 等）；`class C a => D a where`
+    解析父类约束；函数签名支持逗号分隔多约束 `Num a, FromInt a => ...`，约束保存到
+    scheme（`scConstraints`），检查泛型函数体时以 rigid 变量进入类型检查上下文；
+  - 标准库：Prelude 提供 `Eq`（`eq`/`==`/`/=`）、`Ord`、`Num`、`FromInt`、`Show`、
+    `Functor`、`Applicative`（父类 `Functor`）、`Monad`（父类 `Applicative`），以及
+    `Int`/`String`/`Bool`/`Unit`/`Char`/`Float` 与 `Maybe`/`List` 的对应实例；
+  - 内部类型新增 `TyApp` 支持高阶 kind 应用（如 `m Int`、`f a`），统一时可将
+    `m Int ~ Maybe Int` 解出 `m = Maybe`（允许类型构造子部分应用作为实例头）；
+  - 运算符与字面量类型定向重载：`+ - * /` 对应 `Num`，`== !=` 对应 `Eq`，
+    `< <= > >=` 对应 `Ord`，`>>=` 对应 `Monad`；整数字面量在非 `Int` 具体类型上下文
+    转为 `FromInt` 实例调用；`Int`/`Float` 等基础类型保留内建快路径；
+  - 单态化实现：类型检查/解析完成后从 `main` 出发扫描会调用受约束泛型函数的顶层
+    函数/值，按调用点推断出的具体类型替换 scheme 变量并克隆函数体（递归调用共享同一
+    特化体），把类方法调用与运算符/字面量重写为具体实例函数/`fromInt` 直接调用；
+    原始泛型模板不再可达，由 DCE 裁掉。`pure` 等不以参数决定实例的方法通过当前
+    特化上下文/约束求解实例；
+  - 当前限制：多参数类型类、条件实例头、默认方法、完整字典传递与开放世界运行时
+    多态尚未实现；单态化在实例/调用点很多时会增大生成 C 体积（后续可接字典传递或
+    静态字典去虚化）。
 - 仍待补充的前端特性：括号内 `handle` 布局、`case` 分支 guards、完整等式消除/rewrite、
-  通用类型层函数定义与归约、完整类型类字典传递/运算符重载/HKT、vuna `vuna.toml`
+  通用类型层函数定义与归约、多参数类型类/条件实例/字典传递、vuna `vuna.toml`
   跨包解析等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
@@ -673,4 +693,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s；第十五阶段：类型类约束/父类、运算符与整数字面量重载、HKT `TyApp`、单态化特化，Prelude 补齐 `Num`/`Ord`/`FromInt`/`Functor`/`Applicative`/`Monad` 及 `Maybe`/`List` 实例，bench 93/93、测试 60/60。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |

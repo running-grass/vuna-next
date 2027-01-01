@@ -26,7 +26,10 @@ Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampol
 裁剪（DCE），并将编译器源码渐进拆出 `Compiler.Ast/Util/State/Lexer/Parser` 五个模块；
 随后加入生成 C 粗粒度切分（`--split N`，现已设为项目默认 **8 组**；`--split 0`
 可回到单文件模式；4 组并行编译使自举 `build` 约 11.5 s → 4.07 s，生成 C 阶段本身
-耗时/RSS 基本不变）。
+耗时/RSS 基本不变）。第十五阶段在编译器内实现类型类约束解析、运算符与整数字面量
+重载、高阶 kind（HKT）类型应用以及**按调用点具体类型特化的单态化（monomorphization）**：
+Prelude 补齐 `Eq`/`Ord`/`Num`/`FromInt`/`Show`/`Functor`/`Applicative`/`Monad`
+及 `Int`/`Maybe`/`List` 实例；vuna bench 对 golden 达到 **93/93**，测试 **60/60**。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
@@ -76,7 +79,7 @@ docs/               设计与规范文档
   索引覆盖与依赖类型
 - **B5（已完成）**：QTT 线性使用检查延续 + Perceus 风格 owned/borrow 引用计数与
   作用域 drop（无 tracing GC）；前端 RSS 峰值约下降 44%，见 `docs/performance.md`
-- **B6（进行中，1–8 语法补齐已完成）**：第一阶段补全前端语法（嵌套块注释 `{- ... -}`、三引号
+- **B6（进行中，1–14 阶段已完成）**：第一阶段补全前端语法（嵌套块注释 `{- ... -}`、三引号
   多行字符串 `"""..."""`、`'` 标识符）、扩充 Prelude（`Nat`/`Fin`/`Vec`、列表工具、
   跨列索引覆盖检查）、用 typed ADT/record 重写编译器内部 kind/token 表示并切换自举锚点；
   第二阶段加入 backtick 中缀调用、更多列表/Maybe/Result/Fin/Vec 标准库组合子，以及
@@ -86,5 +89,7 @@ docs/               设计与规范文档
   effect 参数/跨模块 effect/一等 handler、Char/Float/完整转义、类型别名/Sigma/等式/
   类型层 Plus 归约；第十二阶段补齐花括号 handler/跨行续行/64-bit 运行时/尾调用
   trampoline 与短期 `lib/Base*` 兼容层，bench 91/93；随后加入 Prelude/Base 兼容
-  helper 分层、生成 C 的可达性裁剪（DCE）与编译器源码渐进模块切分。完整 typed 编译器
-  源码重写与后续前端/标准库细节仍在继续；编译性能基线见 `docs/performance.md`
+  helper 分层、生成 C 的可达性裁剪（DCE）与编译器源码渐进模块切分、生成 C 粗粒度切分
+  （默认 8 组）；第十五阶段实现类型类约束/运算符与字面量重载/HKT 与单态化特化，
+  bench 提升到 **93/93**。完整 typed 编译器源码重写与后续前端/标准库细节仍在继续；
+  编译性能基线见 `docs/performance.md`
