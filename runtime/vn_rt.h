@@ -49,6 +49,8 @@ Val rt_str_concat_arr(Val arr);
 int rt_str_eq(Val a, Val b);
 int rt_str_eq_cstr(Val a, const char *s, size_t len);
 Val rt_str_of_val(Val v);
+Val rt_show_val(Val v);
+void rt_register_ctor(uint32_t id, const char *name, uint32_t arity);
 
 Val rt_closure(VnFn fn, uint32_t arity, uint32_t nenv, Val *env);
 Val rt_apply(Val fn, uint32_t argc, Val *argv);

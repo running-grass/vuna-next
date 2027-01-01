@@ -99,6 +99,8 @@ data DeclKind where
   DClause : DeclKind
   DEffect : DeclKind
   DFixity : DeclKind
+  DClass : DeclKind
+  DInstance : DeclKind
 
 -- Export entry kinds
 data ExportKind where
@@ -138,6 +140,7 @@ data ResolvedKind where
   RArg : ResolvedKind
   ROp : ResolvedKind
   RHandle : ResolvedKind
+  RMethod : ResolvedKind
 
 -- ---------------------------------------------------------------
 -- Small helpers
@@ -320,6 +323,8 @@ gLoadOrder = arrayNew ()
 gLoaded = mapNew ()
 gVisiting = mapNew ()
 gFixities = mapNew ()
+gClasses = mapNew ()
+gInstances = mapNew ()
 
 fieldId label =
   if mapHas gFields label then
@@ -1864,9 +1869,29 @@ parseData exportFlag kw line =
   let ctors = arrayNew () in
   let _ = pskipNewlines () in
   let _ = parseDataCtors ctors in
+  let derivings = arrayNew () in
+  let _ = if isKw "deriving" then parseDerivingList derivings else 0 in
   let _ = if (pcur ()).tk != TkDedent then perr "unterminated data declaration" else 0 in
   let _ = padvance () in
-  { k = DData, name = name, params = params, kindAst = kindAst, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", line = line }
+  let _ = if arrayLength derivings == 0 && isKw "deriving" then parseDerivingList derivings else 0 in
+  { k = DData, name = name, params = params, kindAst = kindAst, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", derivings = derivings, line = line }
+
+parseDerivingList out =
+  let _ = padvance () in
+  let _ =
+    if acceptSym "(" == 1 then
+      let _ = parseDerivingItems out in
+      expectSym ")"
+    else arrayPush out (expectIdent ())
+  in
+  expectNewlineOpt ()
+
+parseDerivingItems out =
+  if isSym ")" then 0
+  else
+    let name = parseQualifiedName () in
+    let _ = arrayPush out name in
+    if acceptSym "," == 1 then parseDerivingItems out else 0
 
 skipKindToWhere () =
   let t = pcur () in
@@ -1908,6 +1933,7 @@ parseDataHeader params exportCtorsKind =
 
 parseDataCtors ctors =
   if (pcur ()).tk == TkDedent then 0
+  else if isKw "deriving" then 0
   else if (pcur ()).tk == TkEof then perr "unterminated data declaration"
   else
     let line = (pcur ()).tl in
@@ -1925,6 +1951,74 @@ parseDataCtors ctors =
     let _ = arrayPush ctors { cname = cname, carity = arity, cline = line, ctype = ctype } in
     let _ = pskipNewlines () in
     parseDataCtors ctors
+
+parseClassParams params =
+  if isKw "where" then 0
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseClassParams params
+  else perr "expected type parameter or 'where' in class declaration"
+
+parseClassMethods methods =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated class declaration"
+  else
+    let line = (pcur ()).tl in
+    let mname = expectIdent () in
+    let _ = expectSym ":" in
+    let mty = parseType () in
+    let arity = arrowChainArity mty in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = arrayPush methods { mName = mname, mType = mty, mArity = arity, mLine = line } in
+    let _ = pskipNewlines () in
+    parseClassMethods methods
+
+parseClass exportFlag line =
+  let _ = expectKw "class" in
+  let name = expectIdent () in
+  let params = arrayNew () in
+  let _ = parseClassParams params in
+  let _ = if arrayLength params != 1 then perr "class declarations require exactly one type parameter" else 0 in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after class header" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented method declarations after 'where'" else 0 in
+  let _ = padvance () in
+  let methods = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseClassMethods methods in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated class declaration" else 0 in
+  let _ = padvance () in
+  { k = DClass, name = name, params = params, methods = methods, exportFlag = exportFlag, line = line }
+
+parseInstanceMethods methods =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated instance declaration"
+  else
+    let line = (pcur ()).tl in
+    let mname = parseDeclName () in
+    let pats = arrayNew () in
+    let _ = parseClausePats pats in
+    let _ = expectSym "=" in
+    let body = parseRhs () in
+    let _ = arrayPush methods { imName = mname, imPats = pats, imBody = body, imLine = line } in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseInstanceMethods methods
+
+parseInstance exportFlag line =
+  let _ = expectKw "instance" in
+  let clsName = parseQualifiedName () in
+  let instType = parseType () in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after instance header" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented method definitions after 'where'" else 0 in
+  let _ = padvance () in
+  let methods = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseInstanceMethods methods in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated instance declaration" else 0 in
+  let _ = padvance () in
+  { k = DInstance, clsName = clsName, instType = instType, methods = methods, exportFlag = exportFlag, line = line }
 
 parseRecordDecl exportFlag line =
   let _ = expectKw "record" in
@@ -2109,8 +2203,10 @@ parseTopDecl () =
       { k = DSig, name = name, stype = stype, isAxiom = 1, exportFlag = exportFlag, line = t.tl }
     else if kw == "infixl" || kw == "infixr" || kw == "infix" then
       parseFixityDecl exportFlag t.tl kw
-    else if kw == "class" || kw == "instance" || kw == "handler" then
-      perr ("'" ++ kw ++ "' declarations are not part of the B0 subset")
+    else if kw == "class" then parseClass exportFlag t.tl
+    else if kw == "instance" then parseInstance exportFlag t.tl
+    else if kw == "handler" then
+      perr "'handler' declarations are not part of the B0 subset"
     else
       let name = expectIdent () in
       parseHeaderTail name exportFlag t.tl
@@ -2305,6 +2401,7 @@ makeBuiltins () =
   let _ = addBuiltin m "strConcat" 2 RbStr "rt_str_concat" in
   let _ = addBuiltin m "strConcatArray" 1 RbStr "rt_str_concat_arr" in
   let _ = addBuiltin m "strEq" 2 RbBool "rt_str_eq" in
+  let _ = addBuiltin m "showValue" 1 RbStr "rt_show_val" in
   let _ = addBuiltin m "print" 1 RbUnit "rt_print" in
   let _ = addBuiltin m "println" 1 RbUnit "rt_println" in
   let _ = addBuiltin m "eprint" 1 RbUnit "rt_eprint" in
@@ -2436,6 +2533,7 @@ rFail msg = fail (rPath () ++ ": " ++ msg)
 
 wrapFunc fi = { vk = 1, vobj = fi }
 wrapVal vi = { vk = 2, vobj = vi }
+wrapMethod mi = { vk = 3, vobj = mi }
 
 exportEntry kind obj typeName ctors =
   { ek = kind, eObj = obj, eTypeName = typeName, eCtors = ctors }
@@ -2867,7 +2965,8 @@ resolveVar name scope =
 
 resolveValueWrapper name wrapper =
   if wrapper.vk == 1 then { k = RTopFn, fn = wrapper.vobj }
-  else { k = RTopVal, val = wrapper.vobj }
+  else if wrapper.vk == 2 then { k = RTopVal, val = wrapper.vobj }
+  else { k = RMethod, meth = wrapper.vobj, implBox = arrayNew () }
 
 flattenProj e fields =
   if e.k == EProj then
@@ -2981,6 +3080,9 @@ resolveApp e scope =
   let _ = resolveExprList args 0 (arrayLength args) scope rargs in
   if fn.k == RBuiltin then
     let _ = if arrayLength rargs != fn.info.biArity then rFail ("builtin '" ++ fn.info.biName ++ "' expects " ++ strFromInt fn.info.biArity ++ " args") else 0 in
+    { k = RApp, fn = fn, args = rargs }
+  else if fn.k == RMethod then
+    let _ = if arrayLength rargs != fn.meth.meArity then rFail ("class method '" ++ fn.meth.meName ++ "' expects " ++ strFromInt fn.meth.meArity ++ " args") else 0 in
     { k = RApp, fn = fn, args = rargs }
   else
     { k = RApp, fn = fn, args = rargs }
@@ -4297,6 +4399,7 @@ buildBuiltinScheme name arity =
   else if name == "strConcat" then mkScheme (arrayOf2 (primString ()) (primString ())) (primString ())
   else if name == "strConcatArray" then mkScheme (arrayOf1 (primArray ())) (primString ())
   else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
+  else if name == "showValue" then mkScheme (arrayOf1 (tyFreshVar ())) (primString ())
   else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkEffScheme (arrayOf1 (primString ())) (primUnit ()) "io"
   else if name == "readFile" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
   else if name == "writeFile" then mkEffScheme (arrayOf2 (primString ()) (primString ())) (primUnit ()) "io"
@@ -4505,6 +4608,7 @@ inferExpr e env =
   else if k == RTopVal then tyInstantiate (schemeBoxGet e.val.viSchemeBox) 0
   else if k == RConRef then tyInstantiate (schemeBoxGet e.ctor.ciSchemeBox) 0
   else if k == RBuiltin then tyInstantiate (builtinScheme e.info) 0
+  else if k == RMethod then rFail ("class method '" ++ e.meth.meName ++ "' must be applied to arguments")
   else if k == ROp then rFail ("effect operation '" ++ e.op.opName ++ "' must be applied directly")
   else if k == RHandle then inferHandle e env
   else if k == RApp then inferApp e env
@@ -4537,9 +4641,45 @@ inferInterpGo parts i n env =
 
 inferApp e env =
   if e.fn.k == ROp then inferOpApp e env
+  else if e.fn.k == RMethod then inferMethodApp e env
   else
     let fty = inferExpr e.fn env in
     inferApplyArgs fty e.args 0 (arrayLength e.args) env
+
+lookupInstanceFor classInfo key =
+  let full = classInfo.clName ++ "|" ++ key in
+  if mapHas gInstances full then mapGet gInstances full 0
+  else rFail ("no instance for class '" ++ classInfo.clName ++ "' at type '" ++ key ++ "'")
+
+inferMethodApp e env =
+  let meth = e.fn.meth in
+  let args = e.args in
+  let n = arrayLength args in
+  let _ = if n == 0 then rFail ("class method '" ++ meth.meName ++ "' needs at least one argument") else 0 in
+  let argTys = arrayNew () in
+  let _ = inferMethodArgTys args argTys 0 n env in
+  let firstTy = arrayGet argTys 0 in
+  let key = typeKeyOf firstTy in
+  let inst = lookupInstanceFor meth.meClass key in
+  let _ = if mapHas inst.inMethods meth.meName then 0 else rFail ("instance for class '" ++ meth.meClass.clName ++ "' is missing method '" ++ meth.meName ++ "'") in
+  let wrapper = mapGet inst.inMethods meth.meName 0 in
+  let _ = arrayEnsureSet e.fn.implBox 0 wrapper in
+  let fty = tyInstantiate (schemeBoxGet meth.meSchemeBox) 0 in
+  applyMethodTypes fty argTys 0 n
+
+inferMethodArgTys args out i n env =
+  if i >= n then 0
+  else
+    let t = inferExpr (arrayGet args i) env in
+    let _ = arrayPush out t in
+    inferMethodArgTys args out (i + 1) n env
+
+applyMethodTypes fty argTys i n =
+  if i >= n then fty
+  else
+    let info = tyApplyTypeInfo fty (arrayGet argTys i) in
+    let _ = effAddRow info.row in
+    applyMethodTypes info.ret argTys (i + 1) n
 
 inferApplyArgs fty args i n env =
   if i >= n then fty
@@ -5159,6 +5299,7 @@ attachModuleSchemes info names sigs i n =
         let ty = resolveTyAst (mapGet sigs name 0) varmap in
         let sc = tyGeneralize ty in
         setWrapperScheme wrapper sc
+      else if wrapper.vk == 1 && wrapper.vobj.fiCheck == 1 then 0
       else setWrapperScheme wrapper (anyScheme ())
     in
     attachModuleSchemes info names sigs (i + 1) n
@@ -5167,11 +5308,13 @@ checkModuleBodies info names sigs i n =
   if i >= n then 0
   else
     let name = arrayGet names i in
+    let wrapper = mapGet info.miLocalVal name 0 in
     let _ =
       if mapHas sigs name then
-        let wrapper = mapGet info.miLocalVal name 0 in
         if wrapper.vk == 1 then checkFuncDef name wrapper.vobj
         else checkValDef name wrapper.vobj
+      else if wrapper.vk == 1 && wrapper.vobj.fiCheck == 1 then
+        checkFuncDef name wrapper.vobj
       else 0
     in
     checkModuleBodies info names sigs (i + 1) n
@@ -5524,7 +5667,7 @@ makeValInfo name modName vid =
   { viId = vid, viName = name, viModule = modName, viExprBox = box, viSchemeBox = arrayNew (), viCName = "get_" ++ strFromInt vid ++ "_" ++ sanitizeC name }
 
 makeFuncInfo name modName arity fid =
-  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiSchemeBox = arrayNew (), fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
+  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiSchemeBox = arrayNew (), fiCheck = 0, fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
 
 makeTemplateBox () =
   let a = arrayNew () in
@@ -5696,6 +5839,167 @@ anyClauseExported cls i n =
   else if (arrayGet cls i).exportFlag == 1 then 1
   else anyClauseExported cls (i + 1) n
 
+lookupClassInfo name =
+  let simple = lastDottedSegment name in
+  if mapHas gClasses simple then mapGet gClasses simple 0
+  else rFail ("unknown class '" ++ name ++ "'")
+
+declareClassDecl info decl =
+  let pname = arrayGet decl.params 0 in
+  let cl = { clName = decl.name, clParam = pname, clModule = rName (), clMethods = arrayNew () } in
+  let _ = declareClassMethods cl info decl.methods 0 (arrayLength decl.methods) decl.exportFlag in
+  let _ = mapSet gClasses decl.name cl in
+  0
+
+declareClassMethods cl info methods i n exportFlag =
+  if i >= n then 0
+  else
+    let md = arrayGet methods i in
+    let m = { meName = md.mName, meClass = cl, meTypeAst = md.mType, meArity = md.mArity, meSchemeBox = arrayNew () } in
+    let varmap = mapNew () in
+    let _ = mapSet varmap cl.clParam (tyFreshVar ()) in
+    let ty = resolveTyAst md.mType varmap in
+    let sc = tyGeneralize ty in
+    let _ = schemeBoxSet m.meSchemeBox sc in
+    let wrapper = wrapMethod m in
+    let _ = arrayPush cl.clMethods m in
+    let _ = mapSet (rScopeV ()) md.mName wrapper in
+    let _ = if exportFlag == 1 then addExport info md.mName (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
+    declareClassMethods cl info methods (i + 1) n exportFlag
+
+declareLocalClasses info decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ = if d.k == DClass then declareClassDecl info d else 0 in
+    declareLocalClasses info decls (i + 1) n
+
+typeKeyOf ty =
+  let r = tyResolve ty in
+  let k = tyKind r in
+  if k == TyCon then
+    let name = arrayGet (tyNode r) 1 in
+    let args = arrayGet (tyNode r) 2 in
+    if arrayLength args == 0 then name
+    else
+      let parts = arrayNew () in
+      let _ = typeKeyArgs args 0 (arrayLength args) parts in
+      name ++ "(" ++ cat (joinWith parts ",") ++ ")"
+  else if k == TyTuple then
+    let items = arrayGet (tyNode r) 1 in
+    let parts = arrayNew () in
+    let _ = typeKeyArgs items 0 (arrayLength items) parts in
+    "Tuple(" ++ cat (joinWith parts ",") ++ ")"
+  else if k == TyTermCon then
+    let name = arrayGet (tyNode r) 1 in
+    let args = arrayGet (tyNode r) 2 in
+    let parts = arrayNew () in
+    let _ = typeKeyArgs args 0 (arrayLength args) parts in
+    if arrayLength args == 0 then name else name ++ "(" ++ cat (joinWith parts ",") ++ ")"
+  else if k == TyAny then "Any"
+  else "?"
+
+typeKeyArgs args i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (typeKeyOf (arrayGet args i)) in
+    typeKeyArgs args (i + 1) n out
+
+filterInstanceClauses entries name i n out =
+  if i >= n then 0
+  else
+    let e = arrayGet entries i in
+    let _ = if e.imName == name then arrayPush out { pats = e.imPats, body = e.imBody } else 0 in
+    filterInstanceClauses entries name (i + 1) n out
+
+createInstanceMethod info cl inst headTy method entries =
+  let clauses = arrayNew () in
+  let _ = filterInstanceClauses entries method.meName 0 (arrayLength entries) clauses in
+  let _ = if arrayLength clauses == 0 then
+    rFail ("instance for class '" ++ cl.clName ++ "' is missing method '" ++ method.meName ++ "'")
+  else 0 in
+  let arity = arrayLength (arrayGet clauses 0).pats in
+  let _ = if arity != method.meArity then
+    rFail ("instance method '" ++ method.meName ++ "' has arity " ++ strFromInt arity ++ ", expected " ++ strFromInt method.meArity)
+  else 0 in
+  let _ = checkInstanceClauseArity clauses method.meName arity 0 (arrayLength clauses) in
+  let fi0 = makeFuncInfo ("$inst_" ++ cl.clName ++ "_" ++ sanitizeC (typeKeyOf headTy) ++ "_" ++ method.meName) (rName ()) arity (freshFnId ()) in
+  let fi = { fi0 | fiCheck = 1 } in
+  let varmap = mapNew () in
+  let _ = mapSet varmap cl.clParam headTy in
+  let ty = resolveTyAst method.meTypeAst varmap in
+  let sc = tyGeneralize ty in
+  let _ = schemeBoxSet fi.fiSchemeBox sc in
+  let wrapper = wrapFunc fi in
+  let _ = mapSet inst.inMethods method.meName wrapper in
+  let _ = arrayPush gFuncs fi in
+  let _ = mapSet info.miLocalVal fi.fiName wrapper in
+  let _ = resolveFuncClauses fi clauses 0 (arrayLength clauses) in
+  0
+
+checkInstanceClauseArity clauses name arity i n =
+  if i >= n then 0
+  else
+    let c = arrayGet clauses i in
+    let _ = if arrayLength c.pats != arity then rFail ("clauses of instance method '" ++ name ++ "' have different arity") else 0 in
+    checkInstanceClauseArity clauses name arity (i + 1) n
+
+createInstanceMethods info cl inst headTy entries i n =
+  if i >= n then 0
+  else
+    let _ = createInstanceMethod info cl inst headTy (arrayGet cl.clMethods i) entries in
+    createInstanceMethods info cl inst headTy entries (i + 1) n
+
+createInstanceFromEntries info cl headTy entries =
+  let key = cl.clName ++ "|" ++ typeKeyOf headTy in
+  let _ = if charInString key 63 == 1 then rFail ("instance head for class '" ++ cl.clName ++ "' must be a concrete type, got " ++ typeKeyOf headTy) else 0 in
+  let _ = if mapHas gInstances key then rFail ("duplicate instance for class '" ++ cl.clName ++ "' and type '" ++ typeKeyOf headTy ++ "'") else 0 in
+  let inst = { inClass = cl, inKey = key, inMethods = mapNew () } in
+  let _ = createInstanceMethods info cl inst headTy entries 0 (arrayLength cl.clMethods) in
+  mapSet gInstances key inst
+
+createInstanceDecl info decl =
+  let cl = lookupClassInfo decl.clsName in
+  let headTy = resolveTyAst decl.instType (mapNew ()) in
+  createInstanceFromEntries info cl headTy decl.methods
+
+createDerivingList info decl headTy derivings i n =
+  if i >= n then 0
+  else
+    let cname = arrayGet derivings i in
+    let cl = lookupClassInfo cname in
+    let entries = arrayNew () in
+    let px = { k = PVar, name = "x" } in
+    let py = { k = PVar, name = "y" } in
+    let _ =
+      if cname == "Eq" then
+        let body = { k = EBinOp, op = "==", lhs = { k = EVar, name = "x" }, rhs = { k = EVar, name = "y" } } in
+        arrayPush entries { imName = "eq", imPats = arrayOf2 px py, imBody = body, imLine = decl.line }
+      else if cname == "Show" then
+        let body = { k = EApp, fn = { k = EVar, name = "showValue" }, args = arrayOf1 { k = EVar, name = "x" } } in
+        arrayPush entries { imName = "show", imPats = arrayOf1 px, imBody = body, imLine = decl.line }
+      else rFail ("deriving '" ++ cname ++ "' is not supported")
+    in
+    let _ = createInstanceFromEntries info cl headTy entries in
+    createDerivingList info decl headTy derivings (i + 1) n
+
+createDerivingInstances info decl =
+  if arrayLength decl.derivings == 0 then 0
+  else
+    let headTy = resolveTyAst { k = StName, name = decl.name } (mapNew ()) in
+    createDerivingList info decl headTy decl.derivings 0 (arrayLength decl.derivings)
+
+createAllInstances info decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == DInstance then createInstanceDecl info d
+      else if d.k == DData then createDerivingInstances info d
+      else 0
+    in
+    createAllInstances info decls (i + 1) n
+
 resolveModule ast =
   let _ = setRModule ast.mName ast.mPath in
   let info = makeModuleInfo ast.mName ast.mPath in
@@ -5716,9 +6020,11 @@ resolveModule ast =
   let sigExport = mapNew () in
   let _ = collectLocalDecls decls 0 (arrayLength decls) info clausesMap clauseNames sigExport in
   let _ = finishLocalTypeDecls info decls in
+  let _ = declareLocalClasses info decls 0 (arrayLength decls) in
   let localRaw = mapNew () in
   let localRawNames = arrayNew () in
   let _ = createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames in
+  let _ = createAllInstances info decls 0 (arrayLength decls) in
   let _ = resolveLocalBodies localRawNames localRaw in
   let _ = typeCheckModule ast info in
   let _ = mapSet gModulesInfo ast.mName info in
@@ -6398,6 +6704,8 @@ emitExpr e =
     else "rt_closure(fn_ctor_" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", 0, NULL)"
   else if e.k == RBuiltin then
     fail ("builtin '" ++ e.info.biName ++ "' must be applied directly")
+  else if e.k == RMethod then
+    fail ("class method '" ++ e.meth.meName ++ "' must be applied directly")
   else if e.k == ROp then
     fail ("effect operation '" ++ e.op.opName ++ "' must be applied directly")
   else if e.k == RHandle then emitHandle e
@@ -6491,6 +6799,13 @@ emitApp e =
   let fn = e.fn in
   let args = e.args in
   if fn.k == RBuiltin then emitBuiltinCall fn.info args
+  else if fn.k == RMethod then
+    if arrayLength fn.implBox == 0 then
+      fail ("class method '" ++ fn.meth.meName ++ "' has no resolved instance (add a type signature to the enclosing definition)")
+    else
+      let impl = arrayGet fn.implBox 0 in
+      if impl.vk == 1 then emitCallTopFn impl.vobj args
+      else fail ("internal: class method implementation is not a function")
   else if fn.k == ROp then emitOpCall fn.op args
   else if fn.k == RConRef && arrayLength args == fn.ctor.ciArity then emitCallCtor fn.ctor args
   else if fn.k == RTopFn && arrayLength args == fn.fn.fiArity then emitCallTopFn fn.fn args
@@ -6791,6 +7106,7 @@ emitInitCtors pieces i n =
     let _ = if ci.ciArity == 0 then
       arrayPush pieces ("  g_ctor_" ++ strFromInt ci.ciId ++ " = rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", 0, NULL);\n")
     else 0 in
+    let _ = arrayPush pieces ("  rt_register_ctor(" ++ strFromInt ci.ciId ++ ", " ++ cStrLit ci.ciName ++ ", " ++ strFromInt ci.ciArity ++ ");\n") in
     emitInitCtors pieces (i + 1) n
 
 emitCMain out =

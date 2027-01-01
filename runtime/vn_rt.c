@@ -532,6 +532,169 @@ Val rt_str_of_val(Val v) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Structural show (used by deriving Show / showValue)                */
+/* ------------------------------------------------------------------ */
+
+static const char **g_ctor_names = NULL;
+static uint32_t *g_ctor_arities = NULL;
+static size_t g_ctor_cap = 0;
+
+void rt_register_ctor(uint32_t id, const char *name, uint32_t arity) {
+    if ((size_t)id >= g_ctor_cap) {
+        size_t ncap = g_ctor_cap ? g_ctor_cap * 2 : 64;
+        while (ncap <= (size_t)id) ncap *= 2;
+        g_ctor_names = (const char **)xrealloc(g_ctor_names, ncap * sizeof(const char *));
+        g_ctor_arities = (uint32_t *)xrealloc(g_ctor_arities, ncap * sizeof(uint32_t));
+        for (size_t i = g_ctor_cap; i < ncap; i++) {
+            g_ctor_names[i] = NULL;
+            g_ctor_arities[i] = 0;
+        }
+        g_ctor_cap = ncap;
+    }
+    g_ctor_names[id] = name;
+    g_ctor_arities[id] = arity;
+}
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} ShowBuf;
+
+static void sb_need(ShowBuf *b, size_t extra) {
+    if (b->len + extra + 1 > b->cap) {
+        size_t ncap = b->cap ? b->cap * 2 : 64;
+        while (ncap < b->len + extra + 1) ncap *= 2;
+        b->data = (char *)xrealloc(b->data, ncap);
+        b->cap = ncap;
+    }
+}
+
+static void sb_putn(ShowBuf *b, const char *s, size_t n) {
+    sb_need(b, n);
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void sb_puts(ShowBuf *b, const char *s) {
+    sb_putn(b, s, strlen(s));
+}
+
+static void sb_show_val(ShowBuf *b, Val v, int nested);
+
+static int show_is_atom(Val v) {
+    if (rt_is_int(v) || rt_is_str(v)) return 1;
+    if (rt_is_adt(v)) return ((Obj *)v)->len == 0;
+    return 0;
+}
+
+static void sb_show_quoted(ShowBuf *b, StrObj *x) {
+    sb_putn(b, "\"", 1);
+    for (uint32_t i = 0; i < x->h.len; i++) {
+        unsigned char c = (unsigned char)x->data[i];
+        if (c == '"') sb_puts(b, "\\\"");
+        else if (c == '\\') sb_puts(b, "\\\\");
+        else if (c == '\n') sb_puts(b, "\\n");
+        else if (c == '\t') sb_puts(b, "\\t");
+        else if (c == '\r') sb_puts(b, "\\r");
+        else {
+            char ch = (char)c;
+            sb_putn(b, &ch, 1);
+        }
+    }
+    sb_putn(b, "\"", 1);
+}
+
+static void sb_show_val(ShowBuf *b, Val v, int nested) {
+    if (rt_is_int(v)) {
+        char buf[32];
+        int n = snprintf(buf, sizeof(buf), "%lld", (long long)rt_as_int(v));
+        sb_putn(b, buf, (size_t)n);
+        return;
+    }
+    if (rt_is_str(v)) {
+        sb_show_quoted(b, (StrObj *)v);
+        return;
+    }
+    if (v == 0 || (v & 1)) {
+        sb_puts(b, "<invalid>");
+        return;
+    }
+    Obj *o = (Obj *)v;
+    if (o->kind == K_ADT) {
+        AdtObj *a = (AdtObj *)v;
+        const char *name = (o->tag < g_ctor_cap && g_ctor_names && g_ctor_names[o->tag])
+            ? g_ctor_names[o->tag] : "<ctor>";
+        if (nested && o->len > 0) sb_puts(b, "(");
+        sb_puts(b, name);
+        for (uint32_t i = 0; i < o->len; i++) {
+            sb_puts(b, " ");
+            int wrap = !show_is_atom(a->fields[i]);
+            if (wrap) sb_puts(b, "(");
+            sb_show_val(b, a->fields[i], 0);
+            if (wrap) sb_puts(b, ")");
+        }
+        if (nested && o->len > 0) sb_puts(b, ")");
+        return;
+    }
+    if (o->kind == K_PAIR) {
+        AdtObj *a = (AdtObj *)v;
+        if (o->len == 1) {
+            sb_puts(b, "(");
+            sb_show_val(b, a->fields[0], 0);
+            sb_puts(b, ",)");
+            return;
+        }
+        sb_puts(b, "(");
+        for (uint32_t i = 0; i < o->len; i++) {
+            if (i) sb_puts(b, ", ");
+            sb_show_val(b, a->fields[i], 0);
+        }
+        sb_puts(b, ")");
+        return;
+    }
+    if (o->kind == K_REC) {
+        RecObj *r = (RecObj *)v;
+        sb_puts(b, "{ ");
+        for (uint32_t i = 0; i < r->h.len; i++) {
+            if (i) sb_puts(b, ", ");
+            char buf[32];
+            int n = snprintf(buf, sizeof(buf), "#%u = ", r->ids[i]);
+            sb_putn(b, buf, (size_t)n);
+            sb_show_val(b, r->vals[i], 0);
+        }
+        sb_puts(b, " }");
+        return;
+    }
+    if (o->kind == K_CLOSURE) {
+        sb_puts(b, "<function>");
+        return;
+    }
+    if (o->kind == K_ARR) {
+        sb_puts(b, "<array>");
+        return;
+    }
+    if (o->kind == K_MAP) {
+        sb_puts(b, "<map>");
+        return;
+    }
+    sb_puts(b, "<value>");
+}
+
+Val rt_show_val(Val v) {
+    ShowBuf b;
+    b.data = (char *)xmalloc(64);
+    b.data[0] = '\0';
+    b.len = 0;
+    b.cap = 64;
+    sb_show_val(&b, v, 0);
+    Val res = rt_str_new(b.data ? b.data : "", b.len);
+    free(b.data);
+    return res;
+}
+
+/* ------------------------------------------------------------------ */
 /* IO / process builtins                                              */
 /* ------------------------------------------------------------------ */
 

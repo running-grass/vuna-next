@@ -397,8 +397,18 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   （0–9，支持逗号分隔多个运算符），定义写为 `(<+>) : T` / `(<+>) a b = ...`；
   自定义运算符按声明优先级与结合性解析并脱糖为普通函数应用；未声明时默认
   `infixl 9`。正例 `tests/cases/20_b6_operators.vuna`。
-- 仍待补充的前端特性：`deriving`/class/instance、命名构造子字段、括号内布局块等
-  （见 B4 已知边界）。
+- **Type class / instance / deriving**（第五阶段）：
+  - `class C a where` 带缩进方法签名；`instance C T where` 带缩进方法子句；
+  - 方法调用在类型检查期按第一个参数的具体类型查找 `gInstances` 中的实例，
+    并将实现函数填入方法调用的 `implBox`；实例方法生成合成顶层函数并参与类型/终止/
+    覆盖检查；
+  - `deriving (Eq, Show)` 可写在 `data` 块后（顶格或缩进均可）；`Eq` 脱糖为
+    `x == y` 结构相等，`Show` 脱糖为内建 `showValue` 结构打印；同时 Prelude 提供
+    `Eq`/`Show` 类及 `Int`/`String`/`Bool`/`Unit` 实例；
+  - 当前限制：只支持单参数 class、具体实例头（不支持 `instance Eq a => Eq (List a)`）、
+    方法调用必须在带签名的定义（或实例方法）体内解析、无默认方法实现；
+  - 正例 `tests/cases/21_b6_typeclasses.vuna`。
+- 仍待补充的前端特性：命名构造子字段、括号内布局块等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 
@@ -536,4 +546,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，已完成三阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线。后续：完整 typed 编译器源码重写、自定义运算符等更多前端语法与标准库 |
+| B6（进行中，已完成五阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`。后续：命名构造子字段、括号内布局块、impossible/guards/类型标注、effect 参数与一等 handler、Char/Float、类型别名/Sigma/等式/类型层归约 |
