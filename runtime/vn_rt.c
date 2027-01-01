@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <ucontext.h>
 
 /* ------------------------------------------------------------------ */
@@ -47,6 +48,7 @@ enum {
     K_CLOSURE = 5,
     K_ARR = 6,
     K_MAP = 7,
+    K_CONT = 8,
 };
 
 typedef struct {
@@ -54,6 +56,7 @@ typedef struct {
     uint32_t tag;
     uint32_t len;
     uint32_t cap;
+    uint32_t rc;
 } Obj;
 
 typedef struct ArrObj ArrObj;
@@ -94,7 +97,8 @@ Val rt_alloc_adt(uint32_t ctor, uint32_t n, Val *fields) {
     o->h.kind = K_ADT;
     o->h.tag = ctor;
     o->h.len = n;
-    for (uint32_t i = 0; i < n; i++) o->fields[i] = fields[i];
+    o->h.rc = 1;
+    for (uint32_t i = 0; i < n; i++) o->fields[i] = rt_retain(fields[i]);
     return (Val)o;
 }
 
@@ -124,7 +128,8 @@ Val rt_tuple_make(uint32_t n, Val *fields) {
     o->h.kind = K_PAIR;
     o->h.tag = 0;
     o->h.len = n;
-    for (uint32_t i = 0; i < n; i++) o->fields[i] = fields[i];
+    o->h.rc = 1;
+    for (uint32_t i = 0; i < n; i++) o->fields[i] = rt_retain(fields[i]);
     return (Val)o;
 }
 
@@ -149,8 +154,8 @@ Val rt_pair_field(Val v, uint32_t i) {
     return o->fields[i];
 }
 
-Val rt_first(Val v) { return rt_pair_field(v, 0); }
-Val rt_second(Val v) { return rt_pair_field(v, 1); }
+Val rt_first(Val v) { return rt_retain(rt_pair_field(v, 0)); }
+Val rt_second(Val v) { return rt_retain(rt_pair_field(v, 1)); }
 
 typedef struct {
     Obj h;
@@ -162,11 +167,12 @@ Val rt_alloc_rec(uint32_t n, const uint32_t *ids, const Val *vals) {
     RecObj *o = (RecObj *)xcalloc(1, sizeof(RecObj));
     o->h.kind = K_REC;
     o->h.len = n;
+    o->h.rc = 1;
     o->ids = (uint32_t *)xcalloc(n ? n : 1, sizeof(uint32_t));
     o->vals = (Val *)xcalloc(n ? n : 1, sizeof(Val));
     for (uint32_t i = 0; i < n; i++) {
         o->ids[i] = ids[i];
-        o->vals[i] = vals[i];
+        o->vals[i] = rt_retain(vals[i]);
     }
     return (Val)o;
 }
@@ -211,17 +217,17 @@ Val rt_rec_set(Val v, uint32_t id, Val val) {
     Val *vals = (Val *)xcalloc(n ? n : 1, sizeof(Val));
     for (uint32_t i = 0; i < o->h.len; i++) {
         ids[i] = o->ids[i];
-        vals[i] = o->vals[i];
+        if (found == i) vals[i] = rt_retain(val);
+        else vals[i] = rt_retain(o->vals[i]);
     }
     if (found == o->h.len) {
         ids[o->h.len] = id;
-        vals[o->h.len] = val;
-    } else {
-        vals[found] = val;
+        vals[o->h.len] = rt_retain(val);
     }
     RecObj *r = (RecObj *)xcalloc(1, sizeof(RecObj));
     r->h.kind = K_REC;
     r->h.len = n;
+    r->h.rc = 1;
     r->ids = ids;
     r->vals = vals;
     return (Val)r;
@@ -241,6 +247,7 @@ Val rt_str_new(const char *data, size_t len) {
     o->h.kind = K_STR;
     o->h.tag = 0;
     o->h.len = (uint32_t)len;
+    o->h.rc = 1;
     if (len) memcpy(o->data, data, len);
     o->data[len] = '\0';
     return (Val)o;
@@ -263,6 +270,7 @@ Val rt_str_concat(Val a, Val b) {
     o->h.kind = K_STR;
     o->h.tag = 0;
     o->h.len = (uint32_t)n;
+    o->h.rc = 1;
     if (x->h.len) memcpy(o->data, x->data, x->h.len);
     if (y->h.len) memcpy(o->data + x->h.len, y->data, y->h.len);
     o->data[n] = '\0';
@@ -276,6 +284,7 @@ Val rt_str_concat_many(uint32_t n, Val *parts) {
     o->h.kind = K_STR;
     o->h.tag = 0;
     o->h.len = (uint32_t)total;
+    o->h.rc = 1;
     size_t at = 0;
     for (uint32_t i = 0; i < n; i++) {
         StrObj *p = as_str(parts[i]);
@@ -318,11 +327,12 @@ Val rt_closure(VnFn fn, uint32_t arity, uint32_t nenv, Val *env) {
     o->h.tag = 0;
     o->h.cap = arity;
     o->h.len = nenv;
+    o->h.rc = 1;
     o->fn = fn;
     o->arity = arity;
     o->nenv = nenv;
     o->nbound = 0;
-    for (uint32_t i = 0; i < nenv; i++) o->data[i] = env[i];
+    for (uint32_t i = 0; i < nenv; i++) o->data[i] = rt_retain(env[i]);
     return (Val)o;
 }
 
@@ -338,13 +348,14 @@ Val rt_apply(Val fn, uint32_t argc, Val *argv) {
         n->h.kind = K_CLOSURE;
         n->h.cap = c->arity;
         n->h.len = c->nenv + total;
+        n->h.rc = 1;
         n->fn = c->fn;
         n->arity = c->arity;
         n->nenv = c->nenv;
         n->nbound = total;
-        for (uint32_t i = 0; i < c->nenv; i++) n->data[i] = c->data[i];
-        for (uint32_t i = 0; i < c->nbound; i++) n->data[c->nenv + i] = c->data[c->nenv + i];
-        for (uint32_t i = 0; i < argc; i++) n->data[c->nenv + c->nbound + i] = argv[i];
+        for (uint32_t i = 0; i < c->nenv; i++) n->data[i] = rt_retain(c->data[i]);
+        for (uint32_t i = 0; i < c->nbound; i++) n->data[c->nenv + i] = rt_retain(c->data[c->nenv + i]);
+        for (uint32_t i = 0; i < argc; i++) n->data[c->nenv + c->nbound + i] = rt_retain(argv[i]);
         return (Val)n;
     }
     Val stackbuf[16];
@@ -361,7 +372,9 @@ Val rt_apply(Val fn, uint32_t argc, Val *argv) {
     Val result = c->fn(env_ptr, need ? args : NULL);
     if (need > 16) free(args);
     if (argc > take) {
-        return rt_apply(result, argc - take, argv + take);
+        Val over = rt_apply(result, argc - take, argv + take);
+        rt_release(result);
+        return over;
     }
     return result;
 }
@@ -512,7 +525,7 @@ Val rt_str_from_code(Val c) {
 }
 
 Val rt_str_of_val(Val v) {
-    if (rt_is_str(v)) return v;
+    if (rt_is_str(v)) return rt_retain(v);
     if (rt_is_int(v)) return rt_str_from_int(v);
     rt_panic("string interpolation supports only String and Int");
     return 0;
@@ -624,6 +637,7 @@ Val rt_array_new(Val unit) {
     o->h.kind = K_ARR;
     o->h.len = 0;
     o->h.cap = 8;
+    o->h.rc = 1;
     o->data = (Val *)xcalloc(8, sizeof(Val));
     return (Val)o;
 }
@@ -639,21 +653,22 @@ void rt_array_push(Val arr, Val x) {
         a->h.cap = a->h.cap ? a->h.cap * 2 : 8;
         a->data = (Val *)xrealloc(a->data, (size_t)a->h.cap * sizeof(Val));
     }
-    a->data[a->h.len++] = x;
+    a->data[a->h.len++] = rt_retain(x);
 }
 
 Val rt_array_get(Val arr, Val i) {
     ArrObj *a = as_arr(arr);
     int64_t idx = rt_as_int(i);
     if (idx < 0 || (uint64_t)idx >= a->h.len) rt_panic("arrayGet out of bounds");
-    return a->data[idx];
+    return rt_retain(a->data[idx]);
 }
 
 void rt_array_set(Val arr, Val i, Val x) {
     ArrObj *a = as_arr(arr);
     int64_t idx = rt_as_int(i);
     if (idx < 0 || (uint64_t)idx >= a->h.len) rt_panic("arraySet out of bounds");
-    a->data[idx] = x;
+    rt_release(a->data[idx]);
+    a->data[idx] = rt_retain(x);
 }
 
 Val rt_array_length(Val arr) {
@@ -670,6 +685,7 @@ Val rt_str_concat_arr(Val arr) {
     o->h.kind = K_STR;
     o->h.tag = 0;
     o->h.len = (uint32_t)total;
+    o->h.rc = 1;
     size_t at = 0;
     for (uint32_t i = 0; i < a->h.len; i++) {
         StrObj *p = as_str(a->data[i]);
@@ -710,6 +726,7 @@ Val rt_map_new(Val unit) {
     (void)unit;
     MapObj *m = (MapObj *)xcalloc(1, sizeof(MapObj));
     m->h.kind = K_MAP;
+    m->h.rc = 1;
     m->cap = MAP_MIN_CAP;
     m->len = 0;
     m->used = 0;
@@ -774,20 +791,22 @@ void rt_map_set(Val mval, Val k, Val v) {
     if ((m->used + 1) * 10 >= m->cap * 7) map_grow(m);
     int found = 0;
     size_t slot = map_slot(m, k, &found);
-    if (!found) {
-        if (m->keys[slot] == MAP_EMPTY) m->used++;
-        else if (m->keys[slot] == MAP_TOMB) { /* reuse tombstone */ }
-        m->len++;
+    if (found) {
+        rt_release(m->vals[slot]);
+        m->vals[slot] = rt_retain(v);
+        return;
     }
-    m->keys[slot] = k;
-    m->vals[slot] = v;
+    if (m->keys[slot] == MAP_EMPTY) m->used++;
+    m->len++;
+    m->keys[slot] = rt_retain(k);
+    m->vals[slot] = rt_retain(v);
 }
 
 Val rt_map_get(Val mval, Val k, Val def) {
     MapObj *m = as_map(mval);
     int found = 0;
     size_t slot = map_slot(m, k, &found);
-    return found ? m->vals[slot] : def;
+    return rt_retain(found ? m->vals[slot] : def);
 }
 
 int rt_map_has(Val mval, Val k) {
@@ -802,6 +821,8 @@ void rt_map_remove(Val mval, Val k) {
     int found = 0;
     size_t slot = map_slot(m, k, &found);
     if (found) {
+        rt_release(m->keys[slot]);
+        rt_release(m->vals[slot]);
         m->keys[slot] = MAP_TOMB;
         m->vals[slot] = 0;
         m->len--;
@@ -827,8 +848,9 @@ Val rt_map_keys(Val mval) {
 typedef struct HandlerFrame HandlerFrame;
 
 typedef struct ContObj {
+    Obj h;
     ucontext_t ctx;
-    HandlerFrame *h;
+    HandlerFrame *hframe;
     HandlerFrame *savedTop;
     Val value;
     int used;
@@ -913,31 +935,36 @@ static Val rt_dispatch_op(HandlerFrame *h) {
     h->pendingArgs = NULL;
     h->pendingCont = NULL;
     gActiveTop = h->parent;
+    Val result;
     if (kind == 0) {
         /* fun: run clause body for the operation result, then resume once */
         Val opResult = rt_apply(clause, argc, argv);
-        return rt_cont_resume(cont, opResult);
+        result = rt_cont_resume(cont, opResult);
+        rt_release(opResult);
     } else if (kind == 1 || kind == 2) {
         /* ctl / linear ctl: pass continuation as the last argument */
         Val contVal = rt_make_cont_closure(cont);
         Val *cargs = (Val *)xmalloc((size_t)(argc + 1) * sizeof(Val));
         for (uint32_t i = 0; i < argc; i++) cargs[i] = argv[i];
         cargs[argc] = contVal;
-        Val result = rt_apply(clause, argc + 1, cargs);
+        result = rt_apply(clause, argc + 1, cargs);
         free(cargs);
-        return result;
+        rt_release(contVal);
     } else {
         /* final ctl: no continuation argument (abort) */
-        return rt_apply(clause, argc, argv);
+        result = rt_apply(clause, argc, argv);
     }
+    for (uint32_t i = 0; i < argc; i++) rt_release(argv[i]);
+    free(argv);
+    return result;
 }
 
 static Val rt_cont_resume(ContObj *cont, Val val) {
     if (cont->used) rt_panic("one-shot continuation resumed more than once");
-    if (cont->h->dead) rt_panic("continuation used after handler returned");
+    if (cont->hframe->dead) rt_panic("continuation used after handler returned");
     cont->used = 1;
-    cont->value = val;
-    HandlerFrame *h = cont->h;
+    cont->value = rt_retain(val);
+    HandlerFrame *h = cont->hframe;
     gActiveTop = cont->savedTop;
     if (swapcontext(&h->schedCtx, &cont->ctx) != 0) {
         rt_panic("effect continuation switch failed");
@@ -946,7 +973,10 @@ static Val rt_cont_resume(ContObj *cont, Val val) {
     if (h->done) {
         Val args[1];
         args[0] = h->finalVal;
-        return rt_apply(h->ret, 1, args);
+        Val result = rt_apply(h->ret, 1, args);
+        rt_release(h->finalVal);
+        h->finalVal = 0;
+        return result;
     }
     return rt_dispatch_op(h);
 }
@@ -986,6 +1016,8 @@ Val rt_handle_run(Val comp, Val ret, uint32_t nops,
         Val args[1];
         args[0] = h->finalVal;
         result = rt_apply(h->ret, 1, args);
+        rt_release(h->finalVal);
+        h->finalVal = 0;
     } else {
         result = rt_dispatch_op(h);
     }
@@ -998,16 +1030,109 @@ Val rt_perform(uint32_t opId, uint32_t argc, Val *argv) {
     while (h != NULL && !handlerHasOp(h, opId)) h = h->parent;
     if (h == NULL) rt_panic("unhandled effect operation");
     ContObj *cont = (ContObj *)xcalloc(1, sizeof(ContObj));
-    cont->h = h;
+    cont->h.kind = K_CONT;
+    cont->h.rc = 1;
+    cont->hframe = h;
     cont->savedTop = gActiveTop;
     cont->used = 0;
     h->pendingOpId = opId;
     h->pendingArgc = argc;
     h->pendingArgs = (Val *)xmalloc((size_t)(argc ? argc : 1) * sizeof(Val));
-    for (uint32_t i = 0; i < argc; i++) h->pendingArgs[i] = argv[i];
+    for (uint32_t i = 0; i < argc; i++) h->pendingArgs[i] = rt_retain(argv[i]);
     h->pendingCont = cont;
     if (swapcontext(&cont->ctx, &h->schedCtx) != 0) {
         rt_panic("effect operation switch failed");
     }
     return cont->value;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Reference counting (B5)                                            */
+/* ------------------------------------------------------------------ */
+
+Val rt_retain(Val v) {
+    if (v == 0 || (v & 1)) return v;
+    Obj *o = (Obj *)v;
+    if (o->kind == K_CONT) return v;
+    o->rc++;
+    return v;
+}
+
+static void release_fields(Val *fields, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) rt_release(fields[i]);
+}
+
+void rt_release(Val v) {
+    if (v == 0 || (v & 1)) return;
+    Obj *o = (Obj *)v;
+    if (o->kind == K_CONT) return;
+    if (o->rc > 1) {
+        o->rc--;
+        return;
+    }
+    o->rc = 0;
+    switch (o->kind) {
+    case K_ADT:
+    case K_PAIR: {
+        AdtObj *a = (AdtObj *)o;
+        release_fields(a->fields, o->len);
+        free(o);
+        break;
+    }
+    case K_REC: {
+        RecObj *r = (RecObj *)o;
+        release_fields(r->vals, o->len);
+        free(r->ids);
+        free(r->vals);
+        free(r);
+        break;
+    }
+    case K_STR:
+        free(o);
+        break;
+    case K_CLOSURE: {
+        ClosureObj *c = (ClosureObj *)o;
+        uint32_t n = c->nenv + c->nbound;
+        release_fields(c->data, n);
+        free(c);
+        break;
+    }
+    case K_ARR: {
+        ArrObj *a = (ArrObj *)o;
+        release_fields(a->data, a->h.len);
+        free(a->data);
+        free(a);
+        break;
+    }
+    case K_MAP: {
+        MapObj *m = (MapObj *)o;
+        for (size_t i = 0; i < m->cap; i++) {
+            Val k = m->keys[i];
+            if (k != MAP_EMPTY && k != MAP_TOMB) {
+                rt_release(k);
+                rt_release(m->vals[i]);
+            }
+        }
+        free(m->keys);
+        free(m->vals);
+        free(m);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+
+void rt_init(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) != 0) return;
+    rlim_t want = (rlim_t)256 * 1024 * 1024;
+    if (rl.rlim_cur < want) {
+        rlim_t next = want;
+        if (rl.rlim_max != RLIM_INFINITY && next > rl.rlim_max) next = rl.rlim_max;
+        rl.rlim_cur = next;
+        (void)setrlimit(RLIMIT_STACK, &rl);
+    }
 }

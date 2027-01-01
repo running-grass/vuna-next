@@ -7,6 +7,14 @@
 typedef uintptr_t Val;
 typedef Val (*VnFn)(Val *env, Val *args);
 
+/* Reference counting (B5): generated code owns Val expression results and
+ * drops them at lexical scope exit; runtime constructors retain stored
+ * children.  Inline cleanup helper is used via VN_OWN. */
+Val rt_retain(Val v);
+void rt_release(Val v);
+static inline void rt_cleanup_val(Val *p) { rt_release(*p); }
+#define VN_OWN __attribute__((cleanup(rt_cleanup_val)))
+
 /* Core value constructors / accessors */
 Val rt_int(int64_t n);
 int rt_is_int(Val v);
@@ -99,6 +107,9 @@ Val rt_map_keys(Val m);
 Val rt_perform(uint32_t opId, uint32_t argc, Val *argv);
 Val rt_handle_run(Val comp, Val ret, uint32_t nops,
                   const uint32_t *opIds, const int *opKinds, Val *clauses);
+
+/* Process init (stack headroom for recursive native code) */
+void rt_init(void);
 
 /* Errors */
 void rt_panic(const char *msg);

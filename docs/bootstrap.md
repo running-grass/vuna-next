@@ -1,11 +1,12 @@
-# Bootstrap 子集与自举编译器（B1 / B2 / B3 / B4）
+# Bootstrap 子集与自举编译器（B1–B5）
 
 本仓库是 vuna-next 的实验仓库：前端语法沿用 vuna 当前写法，最终目标是
 Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无 tracing GC。
 
-**B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型**：
+**B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型，
+B5 已完成线性所有权 + Perceus 风格 RC（无 GC）**：
 `bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
-模块加载 / 名字解析 / 类型/效应/QTT 检查 / C 代码生成 / CLI），能编译 Bootstrap
+模块加载 / 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap
 子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
 已从仓库删除（git 历史保留），当前唯一编译器实现是 `bootstrap/apps/Main.vuna`。
 
@@ -13,14 +14,14 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 `seed/c/vuna-seed.c`；每轮迭代用当前 seed 编译器把源码重新生成 C 更新
 `seed/c/`，再由 `cc` 编译得到 seed 二进制。自举固定点在**生成的 C** 上
 （seed1 → seed2 生成 C 逐字节一致），验证见脚本 `scripts/check-selfhost.sh`。
-当前 B1–B4 编译器尚未实现完整线性所有权/Perceus RC 内存管理与完整前端；这些按
-路线图（B5–B6）在 vuna-next 里逐步实现。
+当前 B1–B5 编译器已实现无 tracing GC 的引用计数回收；剩余较大的工作是用新特性重写
+编译器源码与补齐完整前端/标准库（B6）。
 
 ## 目录
 
 ```text
 bootstrap/apps/Main.vuna  自举编译器（Bootstrap 子集；词法/语法/解析/类型与效应检查/代码生成/CLI）
-runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（无 GC；含 B3 handler/续延运行时）
+runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result 等）
 examples/                 hello 等示例
 tests/                    测试用例与 tests/run.py（默认构建 seed 并测试）
@@ -244,7 +245,8 @@ runGet comp = handle (comp ())
 ## B4 QTT + 依赖类型
 
 B4 在自举编译器类型检查器中加入了依赖 Pi、索引归纳族、多重量/擦除检查及结构终止
-检查（仍是面向 Bootstrap 子集的受限片段）。
+检查（仍是面向 Bootstrap 子集的受限片段）。B5 进一步把多重量/所有权约定落到运行时
+引用计数与代码生成作用域 drop（见下文）。
 
 ### Pi、隐式 binder 与依赖类型
 
@@ -286,7 +288,7 @@ B4 在自举编译器类型检查器中加入了依赖 Pi、索引归纳族、�
   `(x : A) -> B`（默认 ω 无限制）；内部 `tyFun` 保存多重量与依赖 binder 变量。
 - `0` 擦除：`(0 x : A)` 绑定的模式变量不得出现在运行期表达式里（可用于类型 /
   依赖位置）；隐式 binder 的运行期擦除已在代码生成中实现。显式 `(0 ...)` 参数
-  目前仍保留运行期 ABI 槽位（静态擦除检查先做，ABI 去槽/布局留给 B5）。
+  目前仍保留运行期 ABI 槽位（静态擦除检查先做；B5 仍未去掉该 ABI 槽，布局/去槽留待 B6+）。
 - `1` 线性：顶层函数线性参数必须是简单变量模式，并在函数体中恰好使用一次
   （当前按语法出现次数统计；不区分分支路径的按路径线性计数）；0 次/多次报错。
 - `linear ctl` handler 子句的续延参数也检查恰好使用一次（同样按出现次数）。
@@ -310,6 +312,59 @@ B4 在自举编译器类型检查器中加入了依赖 Pi、索引归纳族、�
 - 终止检查只支持直接结构自递归；互递归、间接递归、高阶递归未验证。
 - 未签名顶层定义仍走动态 `Any`（自举编译器源码目前仍全部未签名），因此编译器
   自身尚未被 QTT/依赖/终止检查覆盖。
+
+## B5 线性所有权与 Perceus 风格 RC（无 GC）
+
+B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不释放”，不引入 tracing GC。
+
+### 所有权约定与代码生成
+
+- 运行时所有堆对象头 `Obj` 带 `rc`；分配时 `rc = 1`。运行时提供
+  `rt_retain` / `rt_release`；`rt_release` 在 rc 归零时按对象种类递归释放子对象
+  （ADT/Tuple、Record、String、Closure、Array、Map）并 `free` 内存块。
+- 表达式求值结果为 **owned**：
+  - 变量/参数/模式读取、访问器结果在返回前 `rt_retain`；
+  - 函数调用、构造子、闭包创建、`arrayGet` / `mapGet` / `firstOf` / `secondOf`
+    等按统一约定返回 owned 结果；
+  - 函数/闭包参数按 borrowed 传入，需要保存时由 callee/容器 `rt_retain`。
+- 构造器与容器在存储子值时 retain（`rt_alloc_adt`、`rt_tuple_make`、
+  `rt_alloc_rec`、`rt_rec_set`、`rt_array_push`/`set`、`rt_map_set`、
+  `rt_closure` 等）；Buffer/Record/Map 释放时递归 release 子值。
+- 生成 C 用 `VN_OWN`（GCC/Clang `__attribute__((cleanup(rt_cleanup_val)))`）
+  标记 owned 局部临时量，在词法作用域退出/函数返回时自动 `rt_release`。
+  `rLet`、`rIf`/`rCase` 临时、调用实参、模式变量、record 更新中间值、闭包捕获等
+  都遵循该约定。
+- 静态零参构造子 `g_ctor_*` 与顶层值 thunk 的静态 cell 是进程级根：
+  `vn_init`/首次求值取得一份长期所有权；读取器返回 `rt_retain` 的 owned 拷贝。
+- 这是 Perceus 风格的 owned/borrow + 作用域 drop 约定；尚未实现 Perceus 的
+  块复用（reuse/free-list）优化。
+- 由于带 cleanup 的生成代码会抑制 C 编译器对深递归函数（词法/解析循环）的尾调用
+  优化，运行时 `rt_init()` 在 `main` 开头把 `RLIMIT_STACK` 软限制抬高到 256 MiB
+  （受硬限制约束），保证自举编译器自身深递归可运行。
+
+### 验证与性能
+
+- 新增 `tests/cases/12_b5_rc.vuna` 覆盖记录更新、闭包捕获、列表/递归与临时分配；
+  全部 37/37 测试在 seed1/seed2 通过。
+- 额外用 ASan/UBSan 编译非 effect 测试（`ASAN_OPTIONS=detect_leaks=0`）：未发现
+  use-after-free/非法访问；LeakSanitizer 只报告少量进程级静态根（零参构造子全局，
+  如 7 个对象 168 B）。
+- 顺序 1 次 vs 10 次分配 1024B 字符串的 churn 递归程序峰值 RSS 约 6.79 MiB vs
+  6.92 MiB，说明作用域 drop 确实回收堆对象。
+- B4→B5 自举基线见 [docs/performance.md](performance.md)：前端 `emit-c` RSS
+  峰值约 112 MiB → 62 MiB（-44%），耗时约 0.13 s → 0.28 s；完整构建（含 cc）
+  约 4.1 s → 7.2 s（生成 C 更大导致 cc 更慢）。
+
+### B5 当前边界
+
+- Effect handler 运行时（`HandlerFrame`、`ContObj`、ucontext 栈、挂起的续延）
+  尚未纳入 RC 生命周期管理；正常完成/abort 的 handler 帧与续延栈目前仍会泄漏，
+  后续需专门的所有权/栈回收策略。
+- 未实现 Perceus 块复用/空闲池；没有 tracing GC，因而也不回收可变容器形成的
+  环（当前类型系统/纪律尚未禁止所有环）；B6+ 需要结合线性所有权/容器不共享纪律。
+- 显式 `(0 ...)` 参数目前仍占运行期 ABI 槽位（静态擦除检查已在 B4 做）；隐式
+  binder 在运行期擦除。
+- 依赖 GCC/Clang 的 `cleanup` 属性与 `ucontext`（`-std=gnu11`）。
 
 ## 内置原语（builtins）
 
@@ -353,17 +408,18 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 后续由 vuna-next 的 QTT / Perceus RC 与标准容器替换。B3 起 IO 原语（print 系列、
 文件、system/exit、argv）带 `io` 效应，其余原语纯；详见“B3 效应系统”。
 
-## 运行时模型（B0）
+## 运行时模型（B5 RC）
 
 - 值表示 `uintptr_t Val`：低位 1 为小整数（`int64` 左移一位标记），低位 0 为
   堆对象指针。堆对象：ADT（构造子 id + 字段）、Pair/Tuple、Record
-  （字段 id/值对）、String、Closure、Array、Map。
+  （字段 id/值对）、String、Closure、Array、Map；对象头含 `rc` 引用计数。
 - 闭包包含函数指针、arity、捕获环境与已绑定参数；`rt_apply` 支持部分应用
-  与过应用。顶层饱和调用与饱和构造子应用直接调用 C 函数/直接分配。
-- **无 GC**：B0 只 `malloc`/`calloc`，不释放（一次性引导编译器可接受）；
-  B5 用 QTT 线性所有权 + Perceus RC 取代。
-- 运行时错误（类型不匹配、越界、未穷尽匹配、文件失败等）向 stderr 报
-  `vuna runtime error: ...` 并 exit(1)。
+  与过应用；环境/绑定值按所有权约定 retain/release。
+- **无 tracing GC**：B5 用 Perceus 风格 owned/borrow 约定 + 作用域 drop
+  （生成 C 的 `VN_OWN` cleanup）+ 递归 `rt_release` 回收；进程级静态根与
+  effect handler 运行时帧例外，详见“B5 当前边界”。
+- 运行时错误（类型不匹配、越界、未穷尽匹配、文件失败、一次性续延重复恢复等）
+  向 stderr 报 `vuna runtime error: ...` 并 exit(1)。
 
 ## CLI
 
@@ -408,5 +464,5 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `tests/errors/` |
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
-| B5（下一步） | 无 GC 内存：QTT 线性所有权 + Perceus RC |
-| B6 | 用 vuna-next 新特性重写编译器源码、切换锚点、补全前端语法与标准库 |
+| B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
+| B6（下一步） | 用 vuna-next 新特性重写编译器源码、切换锚点、补全前端语法与标准库 |

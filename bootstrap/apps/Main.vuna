@@ -5925,10 +5925,10 @@ emitPats pats vals success i =
 emitPat pat val rest =
   if pat.k == pWild then rest
   else if pat.k == pVar then
-    "Val v_" ++ strFromInt pat.id ++ " = " ++ val ++ ";\n" ++ rest
+    "VN_OWN Val v_" ++ strFromInt pat.id ++ " = rt_retain(" ++ val ++ ");\n" ++ rest
   else if pat.k == pAs then
     if pat.id >= 0 then
-      let decl = "Val v_" ++ strFromInt pat.id ++ " = " ++ val ++ ";\n" in
+      let decl = "VN_OWN Val v_" ++ strFromInt pat.id ++ " = rt_retain(" ++ val ++ ");\n" in
       decl ++ emitPat pat.pat val rest
     else emitPat pat.pat val rest
   else if pat.k == pInt then
@@ -6023,7 +6023,7 @@ emitMatchScruts exprs i n temps out =
   else
     let t = freshTmp () in
     let _ = arrayPush temps t in
-    let _ = arrayPush out ("Val " ++ t ++ " = " ++ emitExpr (arrayGet exprs i) ++ ";\n") in
+    let _ = arrayPush out ("VN_OWN Val " ++ t ++ " = " ++ emitExpr (arrayGet exprs i) ++ ";\n") in
     emitMatchScruts exprs (i + 1) n temps out
 
 emitMatchAlts patsList bodies i n temps matched result out =
@@ -6051,7 +6051,7 @@ emitArgsTempsGo args i n names decls =
   else
     let t = freshTmp () in
     let _ = arrayPush names t in
-    let _ = arrayPush decls ("Val " ++ t ++ " = " ++ emitExpr (arrayGet args i) ++ ";\n") in
+    let _ = arrayPush decls ("VN_OWN Val " ++ t ++ " = " ++ emitExpr (arrayGet args i) ++ ";\n") in
     emitArgsTempsGo args (i + 1) n names decls
 
 argsArrayExpr names =
@@ -6062,8 +6062,8 @@ emitBuiltinCall info args =
   let et = emitArgsTemps args in
   let call = info.biCfunc ++ "(" ++ joinComma et.names ++ ")" in
   let expr =
-    if info.biResult == rbBool then "vn_bool(" ++ call ++ ")"
-    else if info.biResult == rbUnit then call ++ ";\n" ++ "g_ctor_" ++ strFromInt (metaUnitId ())
+    if info.biResult == rbBool then "rt_retain(vn_bool(" ++ call ++ "))"
+    else if info.biResult == rbUnit then "(" ++ call ++ ", rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ "))"
     else call
   in
   "({\n" ++ et.decls ++ expr ++ ";\n})"
@@ -6074,7 +6074,7 @@ emitCallTopFn fi args =
 
 emitCallCtor ci args =
   if ci.ciArity == 0 then
-    "g_ctor_" ++ strFromInt ci.ciId
+    "rt_retain(g_ctor_" ++ strFromInt ci.ciId ++ ")"
   else
     let et = emitArgsTemps args in
     "({\n" ++ et.decls ++ "rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", (Val[]){" ++ joinComma et.names ++ "});\n})"
@@ -6083,19 +6083,19 @@ emitGenericCall fn args =
   let callee = emitExpr fn in
   let calleeT = freshTmp () in
   let et = emitArgsTemps args in
-  "({\nVal " ++ calleeT ++ " = " ++ callee ++ ";\n" ++ et.decls ++ "rt_apply(" ++ calleeT ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n})"
+  "({\nVN_OWN Val " ++ calleeT ++ " = " ++ callee ++ ";\n" ++ et.decls ++ "rt_apply(" ++ calleeT ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n})"
 
 emitExpr e =
   if e.k == rInt then "rt_int((int64_t)" ++ strFromInt e.v ++ "LL)"
   else if e.k == rString then
     "rt_str_new(" ++ cStrLit e.v ++ ", " ++ strFromInt (cStrLen e.v) ++ ")"
   else if e.k == rInterp then emitInterp e.parts
-  else if e.k == rVar then "v_" ++ strFromInt e.id
+  else if e.k == rVar then "rt_retain(v_" ++ strFromInt e.id ++ ")"
   else if e.k == rTopFn then "rt_closure(" ++ e.fn.fiCName ++ ", " ++ strFromInt e.fn.fiArity ++ ", 0, NULL)"
   else if e.k == rTopVal then e.val.viCName ++ "()"
   else if e.k == rConRef then
     let ci = e.ctor in
-    if ci.ciArity == 0 then "g_ctor_" ++ strFromInt ci.ciId
+    if ci.ciArity == 0 then "rt_retain(g_ctor_" ++ strFromInt ci.ciId ++ ")"
     else "rt_closure(fn_ctor_" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", 0, NULL)"
   else if e.k == rBuiltin then
     fail ("builtin '" ++ e.info.biName ++ "' must be applied directly")
@@ -6106,12 +6106,12 @@ emitExpr e =
   else if e.k == rLet then
     let rhs = emitExpr e.rhs in
     let body = emitExpr e.body in
-    "({\nVal v_" ++ strFromInt e.id ++ " = " ++ rhs ++ ";\n" ++ body ++ ";\n})"
+    "({\nVN_OWN Val v_" ++ strFromInt e.id ++ " = " ++ rhs ++ ";\n" ++ body ++ ";\n})"
   else if e.k == rIf then
     let cond = emitExpr e.cond in
     let thenE = emitExpr e.thenE in
     let elseE = emitExpr e.elseE in
-    "({\nVal vn_c = " ++ cond ++ ";\nrt_is_ctor(vn_c, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ thenE ++ ") : (" ++ elseE ++ ");\n})"
+    "({\nVN_OWN Val vn_c = " ++ cond ++ ";\nrt_is_ctor(vn_c, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ thenE ++ ") : (" ++ elseE ++ ");\n})"
   else if e.k == rCase then emitCase e
   else if e.k == rLam then emitLam e
   else if e.k == rRecord then emitRecord e
@@ -6119,14 +6119,14 @@ emitExpr e =
   else if e.k == rProj then
     let base = emitExpr e.base in
     let t = freshTmp () in
-    "({\nVal " ++ t ++ " = " ++ base ++ ";\nrt_rec_get(" ++ t ++ ", " ++ strFromInt e.fid ++ ");\n})"
+    "({\nVN_OWN Val " ++ t ++ " = " ++ base ++ ";\nrt_retain(rt_rec_get(" ++ t ++ ", " ++ strFromInt e.fid ++ "));\n})"
   else if e.k == rTuple then emitTuple e
   else if e.k == rBinOp then emitBinOp e
   else if e.k == rUnOp then
     let operand = emitExpr e.operand in
     let t = freshTmp () in
-    "({\nVal " ++ t ++ " = " ++ operand ++ ";\nrt_neg(" ++ t ++ ");\n})"
-  else if e.k == rArg then "args[" ++ strFromInt e.idx ++ "]"
+    "({\nVN_OWN Val " ++ t ++ " = " ++ operand ++ ";\nrt_neg(" ++ t ++ ");\n})"
+  else if e.k == rArg then "rt_retain(args[" ++ strFromInt e.idx ++ "])"
   else fail ("internal: unknown resolved expression " ++ strFromInt e.k)
 
 emitOpCall op args =
@@ -6139,9 +6139,9 @@ emitHandle e =
   let out = arrayNew () in
   let _ = arrayPush out "({\n" in
   let compT = freshTmp () in
-  let _ = arrayPush out ("Val " ++ compT ++ " = " ++ emitExpr e.compLam ++ ";\n") in
+  let _ = arrayPush out ("VN_OWN Val " ++ compT ++ " = " ++ emitExpr e.compLam ++ ";\n") in
   let retT = freshTmp () in
-  let _ = arrayPush out ("Val " ++ retT ++ " = " ++ emitExpr e.retLam ++ ";\n") in
+  let _ = arrayPush out ("VN_OWN Val " ++ retT ++ " = " ++ emitExpr e.retLam ++ ";\n") in
   let clauses = e.clauses in
   let n = arrayLength clauses in
   let ids = arrayNew () in
@@ -6160,7 +6160,7 @@ emitHandleClauseParts clauses i n out ids kinds cls =
   else
     let cl = arrayGet clauses i in
     let t = freshTmp () in
-    let _ = arrayPush out ("Val " ++ t ++ " = " ++ emitExpr cl.hcLambda ++ ";\n") in
+    let _ = arrayPush out ("VN_OWN Val " ++ t ++ " = " ++ emitExpr cl.hcLambda ++ ";\n") in
     let _ = arrayPush ids (strFromInt cl.hcOp.opId) in
     let _ = arrayPush kinds (strFromInt cl.hcKind) in
     let _ = arrayPush cls t in
@@ -6185,7 +6185,7 @@ emitInterpParts parts i n names decls =
       else "rt_str_of_val(" ++ emitExpr p.pv ++ ")"
     in
     let _ = arrayPush names t in
-    let _ = arrayPush decls ("Val " ++ t ++ " = " ++ expr ++ ";\n") in
+    let _ = arrayPush decls ("VN_OWN Val " ++ t ++ " = " ++ expr ++ ";\n") in
     emitInterpParts parts (i + 1) n names decls
 
 emitApp e =
@@ -6202,7 +6202,7 @@ emitCase e =
     let scrut = emitExpr e.scrut in
     let t = freshTmp () in
     let body = emitExpr ((arrayGet e.alts 0).rbody) in
-    "({\nVal " ++ t ++ " = " ++ scrut ++ ";\n" ++ body ++ ";\n})"
+    "({\nVN_OWN Val " ++ t ++ " = " ++ scrut ++ ";\n" ++ body ++ ";\n})"
   else
     let patsList = arrayNew () in
     let bodies = arrayNew () in
@@ -6255,12 +6255,12 @@ emitRecordUpdate e =
   let baseT = freshTmp () in
   let fields = e.fields in
   if arrayLength fields == 0 then
-    "({\nVal " ++ baseT ++ " = " ++ base ++ ";\n" ++ baseT ++ ";\n})"
+    "({\nVN_OWN Val " ++ baseT ++ " = " ++ base ++ ";\nrt_retain(" ++ baseT ++ ");\n})"
   else
     let decls = arrayNew () in
-    let _ = arrayPush decls ("Val " ++ baseT ++ " = " ++ base ++ ";\n") in
+    let _ = arrayPush decls ("VN_OWN Val " ++ baseT ++ " = " ++ base ++ ";\n") in
     let cur = emitRecordUpdateFields fields 0 (arrayLength fields) baseT decls in
-    "({\n" ++ cat decls ++ cur ++ ";\n})"
+    "({\n" ++ cat decls ++ "rt_retain(" ++ cur ++ ");\n})"
 
 emitRecordUpdateFields fields i n cur decls =
   if i >= n then cur
@@ -6268,8 +6268,8 @@ emitRecordUpdateFields fields i n cur decls =
     let f = arrayGet fields i in
     let vt = freshTmp () in
     let nt = freshTmp () in
-    let _ = arrayPush decls ("Val " ++ vt ++ " = " ++ emitExpr f.val ++ ";\n") in
-    let _ = arrayPush decls ("Val " ++ nt ++ " = rt_rec_set(" ++ cur ++ ", " ++ strFromInt f.fid ++ ", " ++ vt ++ ");\n") in
+    let _ = arrayPush decls ("VN_OWN Val " ++ vt ++ " = " ++ emitExpr f.val ++ ";\n") in
+    let _ = arrayPush decls ("VN_OWN Val " ++ nt ++ " = rt_rec_set(" ++ cur ++ ", " ++ strFromInt f.fid ++ ", " ++ vt ++ ");\n") in
     emitRecordUpdateFields fields (i + 1) n nt decls
 
 emitTuple e =
@@ -6281,24 +6281,24 @@ emitBinOp e =
   if op == "&&" then
     let l = emitExpr e.lhs in
     let r = emitExpr e.rhs in
-    "({\nVal vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ r ++ ") : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n})"
+    "({\nVN_OWN Val vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ r ++ ") : rt_retain(g_ctor_" ++ strFromInt (metaFalseId ()) ++ ");\n})"
   else if op == "||" then
     let l = emitExpr e.lhs in
     let r = emitExpr e.rhs in
-    "({\nVal vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : (" ++ r ++ ");\n})"
+    "({\nVN_OWN Val vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? rt_retain(g_ctor_" ++ strFromInt (metaTrueId ()) ++ ") : (" ++ r ++ ");\n})"
   else
     let lt = freshTmp () in
     let rt = freshTmp () in
     let l = emitExpr e.lhs in
     let r = emitExpr e.rhs in
-    let prefix = "({\nVal " ++ lt ++ " = " ++ l ++ ";\nVal " ++ rt ++ " = " ++ r ++ ";\n" in
+    let prefix = "({\nVN_OWN Val " ++ lt ++ " = " ++ l ++ ";\nVN_OWN Val " ++ rt ++ " = " ++ r ++ ";\n" in
     let call =
-      if op == "==" then "vn_bool(rt_eq(" ++ lt ++ ", " ++ rt ++ "))"
-      else if op == "!=" then "vn_bool(rt_ne(" ++ lt ++ ", " ++ rt ++ "))"
-      else if op == "<" then "vn_bool(rt_lt(" ++ lt ++ ", " ++ rt ++ "))"
-      else if op == "<=" then "vn_bool(rt_le(" ++ lt ++ ", " ++ rt ++ "))"
-      else if op == ">" then "vn_bool(rt_gt(" ++ lt ++ ", " ++ rt ++ "))"
-      else if op == ">=" then "vn_bool(rt_ge(" ++ lt ++ ", " ++ rt ++ "))"
+      if op == "==" then "rt_retain(vn_bool(rt_eq(" ++ lt ++ ", " ++ rt ++ ")))"
+      else if op == "!=" then "rt_retain(vn_bool(rt_ne(" ++ lt ++ ", " ++ rt ++ ")))"
+      else if op == "<" then "rt_retain(vn_bool(rt_lt(" ++ lt ++ ", " ++ rt ++ ")))"
+      else if op == "<=" then "rt_retain(vn_bool(rt_le(" ++ lt ++ ", " ++ rt ++ ")))"
+      else if op == ">" then "rt_retain(vn_bool(rt_gt(" ++ lt ++ ", " ++ rt ++ ")))"
+      else if op == ">=" then "rt_retain(vn_bool(rt_ge(" ++ lt ++ ", " ++ rt ++ ")))"
       else if op == "+" then "rt_add(" ++ lt ++ ", " ++ rt ++ ")"
       else if op == "-" then "rt_sub(" ++ lt ++ ", " ++ rt ++ ")"
       else if op == "*" then "rt_mul(" ++ lt ++ ", " ++ rt ++ ")"
@@ -6443,7 +6443,7 @@ emitValsGo out i n =
     let _ = arrayPush pieces "  static Val cell = 0;\n" in
     let _ = arrayPush pieces "  if (cell == 0) {\n" in
     let _ = arrayPush pieces ("    cell = " ++ expr ++ ";\n") in
-    let _ = arrayPush pieces "  }\n  return cell;\n}\n" in
+    let _ = arrayPush pieces "  }\n  return rt_retain(cell);\n}\n" in
     let _ = arrayPush out (cat pieces) in
     emitValsGo out (i + 1) n
 
@@ -6469,13 +6469,13 @@ emitLambdasGo out i n =
 emitLamEnvInit pieces free i n =
   if i >= n then 0
   else
-    let _ = arrayPush pieces ("  Val v_" ++ strFromInt (arrayGet free i) ++ " = env[" ++ strFromInt i ++ "];\n") in
+    let _ = arrayPush pieces ("  VN_OWN Val v_" ++ strFromInt (arrayGet free i) ++ " = rt_retain(env[" ++ strFromInt i ++ "]);\n") in
     emitLamEnvInit pieces free (i + 1) n
 
 emitLamArgInit pieces params i n =
   if i >= n then 0
   else
-    let _ = arrayPush pieces ("  Val v_" ++ strFromInt (arrayGet params i) ++ " = args[" ++ strFromInt i ++ "];\n") in
+    let _ = arrayPush pieces ("  VN_OWN Val v_" ++ strFromInt (arrayGet params i) ++ " = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
     emitLamArgInit pieces params (i + 1) n
 
 emitInit out =
@@ -6497,6 +6497,7 @@ emitInitCtors pieces i n =
 emitCMain out =
   let pieces = arrayNew () in
   let _ = arrayPush pieces "int main(int argc, char **argv) {\n" in
+  let _ = arrayPush pieces "  rt_init();\n" in
   let _ = arrayPush pieces "  rt_set_args(argc, argv);\n" in
   let _ = arrayPush pieces "  vn_init();\n" in
   let kind = metaMainKind () in
@@ -6504,14 +6505,14 @@ emitCMain out =
     if kind == 1 then
       let fi = metaMainEntity () in
       if fi.fiArity == 1 then
-        let _ = arrayPush pieces ("  Val vn_marg = g_ctor_" ++ strFromInt (metaUnitId ()) ++ ";\n") in
-        arrayPush pieces ("  " ++ fi.fiCName ++ "(NULL, &vn_marg);\n")
+        let _ = arrayPush pieces ("  VN_OWN Val vn_marg = rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ ");\n") in
+        arrayPush pieces ("  Val vn_main_res = " ++ fi.fiCName ++ "(NULL, &vn_marg);\n  rt_release(vn_main_res);\n")
       else if fi.fiArity == 0 then
-        arrayPush pieces ("  " ++ fi.fiCName ++ "(NULL, NULL);\n")
+        arrayPush pieces ("  Val vn_main_res = " ++ fi.fiCName ++ "(NULL, NULL);\n  rt_release(vn_main_res);\n")
       else fail "main function arity must be 0 or 1"
     else
       let vi = metaMainEntity () in
-      arrayPush pieces ("  " ++ vi.viCName ++ "();\n")
+      arrayPush pieces ("  Val vn_main_res = " ++ vi.viCName ++ "();\n  rt_release(vn_main_res);\n")
   in
   let _ = arrayPush pieces "  return 0;\n}\n" in
   arrayPush out (cat pieces)
