@@ -1,0 +1,64 @@
+export import Compiler.Surface.Syntax
+-- | Core language kinds (internal types, builtin results, resolved expressions).
+
+
+-- Internal type node kinds (B2 type checker)
+export data InternalTypeKind(..) where
+  TyVar : InternalTypeKind
+  TyCon : InternalTypeKind
+  TyFun : InternalTypeKind
+  TyTuple : InternalTypeKind
+  TyRecord : InternalTypeKind
+  TyAny : InternalTypeKind
+  TyRigid : InternalTypeKind
+  TyRow : InternalTypeKind
+  TyTermCon : InternalTypeKind
+  TyApp : InternalTypeKind
+
+-- Builtin result kinds
+export data BuiltinResultKind(..) where
+  RbInt : BuiltinResultKind
+  RbStr : BuiltinResultKind
+  RbBool : BuiltinResultKind
+  RbUnit : BuiltinResultKind
+  RbAny : BuiltinResultKind
+
+-- Resolved expression kinds
+export data ResolvedKind(..) where
+  RInt : ResolvedKind
+  RString : ResolvedKind
+  RInterp : ResolvedKind
+  RVar : ResolvedKind
+  RTopFn : ResolvedKind
+  RTopVal : ResolvedKind
+  RConRef : ResolvedKind
+  RBuiltin : ResolvedKind
+  RApp : ResolvedKind
+  RLam : ResolvedKind
+  RLet : ResolvedKind
+  RIf : ResolvedKind
+  RCase : ResolvedKind
+  RRecord : ResolvedKind
+  RRecordUpdate : ResolvedKind
+  RProj : ResolvedKind
+  RTuple : ResolvedKind
+  RBinOp : ResolvedKind
+  RUnOp : ResolvedKind
+  RArg : ResolvedKind
+  ROp : ResolvedKind
+  RHandle : ResolvedKind
+  RMethod : ResolvedKind
+  RAnnot : ResolvedKind
+  RImpossible : ResolvedKind
+  RChar : ResolvedKind
+  RFloat : ResolvedKind
+  RIntLit : ResolvedKind
+  RMethodPoly : ResolvedKind
+  RValPoly : ResolvedKind
+
+export handlerKindToInt : HandlerKind -> Int
+export handlerKindToInt kind =
+  if kind == HkFun then 0
+  else if kind == HkCtl then 1
+  else if kind == HkLinearCtl then 2
+  else 3

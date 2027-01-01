@@ -1,7 +1,7 @@
+import Compiler.Base.Util
+import Compiler.Surface.Syntax
 -- | Lexer (extracted from Main.vuna).
 
-import Apps.Compiler.Ast
-import Apps.Compiler.Util
 
 -- Lexer state slots:
 -- 0 source, 1 i, 2 n, 3 line, 4 col, 5 tokens, 6 indentStack,
@@ -51,15 +51,15 @@ export ladvanceN k =
     ladvanceN (k - 1)
 
 export mkToken : TokenKind -> Any -> Int -> Int -> Token
-mkToken kind val line col = { tk = kind, tv = val, tl = line, tc = col }
+export mkToken kind val line col = { tk = kind, tv = val, tl = line, tc = col }
 
 export lpushTok : TokenKind -> Any -> Int -> Int -> ()
-lpushTok kind val line col =
+export lpushTok kind val line col =
   let tokens = lget 5 in
   arrayPush tokens (mkToken kind val line col)
 
 export isContentTokenKind : TokenKind -> Int
-isContentTokenKind kind =
+export isContentTokenKind kind =
   if kind == TkIdent then 1
   else if kind == TkIntLit then 1
   else if kind == TkStringLit then 1
@@ -69,7 +69,7 @@ isContentTokenKind kind =
   else 0
 
 export lemit : TokenKind -> Any -> Int -> Int -> ()
-lemit kind val line col =
+export lemit kind val line col =
   let _ = if isContentTokenKind kind == 1 then lset 10 1 else 0 in
   lpushTok kind val line col
 

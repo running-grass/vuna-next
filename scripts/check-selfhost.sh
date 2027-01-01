@@ -12,24 +12,24 @@ cd "$ROOT"
 SEED="$ROOT/seed/bin/vuna-seed"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/vn0-selfhost-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
-"$SEED" emit-c bootstrap/apps/Main.vuna --split 8 -o "$TMP/split1" \
-	--root bootstrap --prelude prelude/Prelude.vuna
+"$SEED" emit-c packages/compiler/apps/Main.vuna --split 8 -o "$TMP/split1" \
+	--root packages/compiler --prelude prelude/Prelude.vuna
 for f in "$TMP/split1"/vn_*; do
 	base="$(basename "$f")"
 	cmp "$f" "seed/c/$base"
 done
 "$ROOT/scripts/compile-split-c.sh" "$TMP/split1" "$TMP/seed2"
-"$TMP/seed2" emit-c bootstrap/apps/Main.vuna --split 8 -o "$TMP/split2" \
-	--root bootstrap --prelude prelude/Prelude.vuna
+"$TMP/seed2" emit-c packages/compiler/apps/Main.vuna --split 8 -o "$TMP/split2" \
+	--root packages/compiler --prelude prelude/Prelude.vuna
 for f in "$TMP/split1"/vn_*; do
 	base="$(basename "$f")"
 	cmp "$f" "$TMP/split2/$base"
 done
 echo "self-compile split C fixed point (8 groups): ok"
-"$SEED" emit-c bootstrap/apps/Main.vuna --split 0 -o "$TMP/c1.c" \
-	--root bootstrap --prelude prelude/Prelude.vuna
-"$TMP/seed2" emit-c bootstrap/apps/Main.vuna --split 0 -o "$TMP/c2.c" \
-	--root bootstrap --prelude prelude/Prelude.vuna
+"$SEED" emit-c packages/compiler/apps/Main.vuna --split 0 -o "$TMP/c1.c" \
+	--root packages/compiler --prelude prelude/Prelude.vuna
+"$TMP/seed2" emit-c packages/compiler/apps/Main.vuna --split 0 -o "$TMP/c2.c" \
+	--root packages/compiler --prelude prelude/Prelude.vuna
 cmp "$TMP/c1.c" "$TMP/c2.c"
 echo "self-compile C fixed point (single-file emission): ok"
 python3 tests/run.py --compiler "$SEED"

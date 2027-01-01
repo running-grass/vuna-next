@@ -8,7 +8,7 @@
 
 | 场景 | B4 耗时 | B4 RSS 峰值 | B5 耗时 | B5 RSS 峰值 | B6 耗时 | B6 RSS 峰值 |
 |---|---:|---:|---:|---:|---:|---:|
-| `vuna-seed emit-c bootstrap/apps/Main.vuna`（解析 + 类型/效应/QTT 检查 + 代码生成） | **0.13 s**（0.132–0.134） | **112 MiB**（112,020–112,148 KiB） | **0.28 s**（0.274–0.282） | **62 MiB**（62,944–63,160 KiB） | **0.41 s**（0.406–0.424） | **65 MiB**（66,592–66,820 KiB） |
+| `vuna-seed emit-c packages/compiler/apps/Main.vuna`（解析 + 类型/效应/QTT 检查 + 代码生成） | **0.13 s**（0.132–0.134） | **112 MiB**（112,020–112,148 KiB） | **0.28 s**（0.274–0.282） | **62 MiB**（62,944–63,160 KiB） | **0.41 s**（0.406–0.424） | **65 MiB**（66,592–66,820 KiB） |
 | 完整编译编译器二进制（`vuna-seed build ...`，含 `cc -O2`） | **4.1 s**（4.05–4.27） | **221 MiB**（226,540–226,764 KiB，主要来自 cc） | **7.2 s**（7.18–7.23） | **327 MiB**（334,380–334,548 KiB，主要来自 cc） | **10.6 s**（10.364–11.044） | **335 MiB**（342,596–342,944 KiB，主要来自 cc） |
 | 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c` | **3.9 s**（3.78–4.00） | **222 MiB**（226,716–226,916 KiB） | **6.9 s**（6.85–6.94） | **327 MiB**（334,528–334,836 KiB） | **10.6 s**（10.501–10.849） | **335 MiB**（342,364–342,736 KiB） |
 | `scripts/check-selfhost.sh`（seed 构建 + C 固定点 + 两轮测试） | **15.8 s** | **221 MiB**（226,556 KiB） | **24.0 s** | **326 MiB**（334,212 KiB） | **52–57 s**（3 次：56.998 / 56.525 / 48.690） | **335 MiB**（342,636–342,880 KiB） |
@@ -23,7 +23,7 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check
 
 | 文件 | B4 | B5 | B6 |
 |---|---:|---:|---:|
-| `bootstrap/apps/Main.vuna` | 221,883 B（~217 KiB，6599 行） | 222,527 B（~217 KiB，6600 行） | 284,945 B（~278 KiB，8125 行） |
+| `packages/compiler/apps/Main.vuna` | 221,883 B（~217 KiB，6599 行） | 222,527 B（~217 KiB，6600 行） | 284,945 B（~278 KiB，8125 行） |
 | `prelude/Prelude.vuna` | 92 行 | 92 行 | 8,068 B（314 行） |
 | 生成 C `seed/c/vuna-seed.c` | 1,254,649 B（~1.20 MiB） | 1,589,538 B（~1.52 MiB） | 2,042,225 B（~1.95 MiB） |
 | seed 二进制（`cc -O2`） | 437,776 B（~428 KiB） | 885,832 B（~866 KiB） | 1,093,896 B（~1.04 MiB） |
@@ -38,7 +38,7 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check
 
 | 场景 | 耗时 | RSS 峰值 |
 |---|---:|---:|
-| `vuna-seed emit-c bootstrap/apps/Main.vuna` | **0.52 s**（0.521–0.523） | **40 MiB**（40,976–41,016 KiB） |
+| `vuna-seed emit-c packages/compiler/apps/Main.vuna` | **0.52 s**（0.521–0.523） | **40 MiB**（40,976–41,016 KiB） |
 | 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c -lm` | **10.5 s**（10.510–10.565） | **389 MiB**（397,928–398,276 KiB） |
 
 `check-selfhost.sh` 通过（C 固定点一致，seed1/seed2 各 **59/59 passed**）；
@@ -53,15 +53,15 @@ vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hk
 
 | 场景 | 耗时 | RSS 峰值 |
 |---|---:|---:|
-| `vuna-seed emit-c bootstrap/apps/Main.vuna` | **0.52 s**（0.514–0.529） | **31 MiB**（31,844–32,036 KiB） |
+| `vuna-seed emit-c packages/compiler/apps/Main.vuna` | **0.52 s**（0.514–0.529） | **31 MiB**（31,844–32,036 KiB） |
 | 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c -lm` | **10.71 s**（10.713–10.719） | **401,408–401,416 KiB**（约 392 MiB） |
 
 规模变化：
 
 | 项 | 第十二阶段 | 第十三阶段 |
 |---|---:|---:|
-| `bootstrap/apps/Main.vuna` | 8,905 行 / 约 320 KiB | 5,944 行 / 约 215 KiB |
-| `bootstrap/apps/Compiler/*.vuna` | - | 5 模块共 3,180 行（Ast 165 / Util 150 / State 49 / Lexer 613 / Parser 2,203） |
+| `packages/compiler/apps/Main.vuna` | 8,905 行 / 约 320 KiB | 5,944 行 / 约 215 KiB |
+| `packages/compiler/lib/Compiler/*.vuna` | - | 5 模块共 3,180 行（Ast 165 / Util 150 / State 49 / Lexer 613 / Parser 2,203） |
 | `prelude/Prelude.vuna` | 514 行 | 343 行 |
 | `lib/Base/Compat.vuna` | - | 171 行 |
 | 生成 C `seed/c/vuna-seed.c` | 110,466 行 / 2,678,302 B | 104,695 行 / 2,553,029 B |
@@ -155,14 +155,14 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 
 | 场景 | 耗时 | RSS 峰值 |
 |---|---:|---:|
-| 默认 `vuna-seed emit-c bootstrap/apps/Main.vuna -o <dir>`（8 组） | **0.627–0.633 s** | **36.6 MiB**（36,620–36,924 KiB） |
-| 默认 `vuna-seed build bootstrap/apps/Main.vuna -o <out>`（8 组 + cc） | **3.19–3.29 s** | **114.4 MiB**（114,440–114,792 KiB，含 `cc` 子进程） |
+| 默认 `vuna-seed emit-c packages/compiler/apps/Main.vuna -o <dir>`（8 组） | **0.627–0.633 s** | **36.6 MiB**（36,620–36,924 KiB） |
+| 默认 `vuna-seed build packages/compiler/apps/Main.vuna -o <out>`（8 组 + cc） | **3.19–3.29 s** | **114.4 MiB**（114,440–114,792 KiB，含 `cc` 子进程） |
 
 规模与测试：
 
 | 项 | 数值 |
 |---|---:|
-| `bootstrap/apps/Main.vuna` | 7,243 行 |
+| `packages/compiler/apps/Main.vuna` | 7,243 行 |
 | 编译器子模块（Ast/Lexer/Parser/State/Util） | 166 / 613 / 2,255 / 49 / 150 行 |
 | `prelude/Prelude.vuna` | 426 行 |
 | `seed/c/vuna-seed.c` | 121,681 行 / 2,979,725 B |
@@ -178,7 +178,7 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 #### 第十六阶段：0.2 正式化与测试运行器优化
 
 前端加入 `$` 应用链、`do` 块脱糖、`export module ... as` 后，自举编译器性能与此前
-基本持平：默认 8 组 `emit-c bootstrap/apps/Main.vuna` 为 **0.61–0.64 s** / RSS 约
+基本持平：默认 8 组 `emit-c packages/compiler/apps/Main.vuna` 为 **0.61–0.64 s** / RSS 约
 **37 MiB**，默认 `build` 约 **3.30 s** / RSS 约 **117 MiB**。
 
 测试运行器此前顺序执行 62 项测试，总耗时约 **20.8 s**，其中每个可运行用例约
@@ -212,6 +212,36 @@ C 固定点（不编译单文件 C）。
 单个可运行用例在预编译 runtime 后由约 0.56 s 降至约 0.08 s（前端约 0.04 s +
 链接小 C 约 0.04 s）；负例仍只经过前端检查，约 0.034 s/项。
 
+#### 第十七阶段：正确性修复与 typed 状态 / 泛型容器 / 约束值特化
+
+本阶段包含：分支局部索引 `case` 精化、互递归终止检查、typed `Counters`/`RootPaths`
+状态记录、泛型 `Array a` / `Map String v` scheme、类型检查期数字字面量变量与
+`FromInt` 校验、带约束顶层无参值按使用点单态化。
+
+同机测得（默认 8 组 split，`fork/exec + wait4`，3 次范围；`tests/run.py` 含并行测试）：
+
+| 场景 | 旧基线 `a051f8e` | 中间实现（优化前） | 本轮最终 |
+|---|---:|---:|---:|
+| 默认 `emit-c packages/compiler/apps/Main.vuna` | 0.635–0.642 s / 36.4–36.6 MiB | 0.779–0.801 s / 37.5–37.8 MiB | **0.641–0.645 s / 37.2–37.3 MiB** |
+| 默认 `build packages/compiler/apps/Main.vuna` | 3.188–3.303 s / 113.9–114.1 MiB | 3.418–3.443 s / 115.9–116.4 MiB | **3.279–3.297 s / 115.7–116.3 MiB** |
+| `tests/run.py`（并行） | — | 3.985–3.992 s | **3.996–4.041 s（71/71）** |
+| `scripts/check-selfhost.sh` | — | 11.379–11.387 s | **10.796–10.897 s（71/71）** |
+| `seed/c` split C 大小 | 3,005,368 B / 122,160 行 | 3,054,933 B / 124,168 行 | **3,055,966 B / 124,200 行** |
+
+观察与优化：
+
+- 初版互递归终止检查对模块内**全部函数**构建调用图并逐函数做 DFS 可达性/SCC，
+  导致前端 `emit-c` 从约 0.64 s 回退到约 0.79 s（约 **+24%**）。将调用图限制到
+  真正需要终止检查的函数（带签名或实例方法 `fiCheck == 1`）后，耗时恢复到约
+  0.64 s，仅比旧基线高约 **0.8%**；RSS 约 +2.2%（37.27 vs 36.4–36.6 MiB），
+  来自新增的字面量变量集合、typed 状态 record 更新与额外检查路径。
+- `build` 端到端墙钟仅 +0.0–+0.1 s（相对旧基线约 +1–3%），且主要仍由 8 路并行
+  `cc -O2` 支配；`check-selfhost.sh` 的 10.8 s 比上一阶段实测的约 11.2 s 还略低
+  （并行编译噪声范围内），新增测试未造成明显开销。
+- 新增 `scripts/measure-perf.py`，后续每个阶段可直接复现 `emit-c` / `build` /
+  `tests/run.py` / `check-selfhost.sh` / 生成 C 规模的时间与 RSS 基线：
+  `python3 scripts/measure-perf.py [--runs 3] [--only emit|build|tests|selfhost|size]`。
+
 ## 复现方式
 
 ```console
@@ -219,11 +249,11 @@ TMPDIR=/path/on/disk ./scripts/check-selfhost.sh
 ./scripts/update-seed.sh
 
 # 粗粒度切分 C（实验）
-./seed/bin/vuna-seed build bootstrap/apps/Main.vuna -o /tmp/seed-split \
-  --root bootstrap --prelude prelude/Prelude.vuna --split 4
-./seed/bin/vuna-seed emit-c bootstrap/apps/Main.vuna -o /tmp/split-c \
-  --root bootstrap --prelude prelude/Prelude.vuna --split 4
+./seed/bin/vuna-seed build packages/compiler/apps/Main.vuna -o /tmp/seed-split \
+  --root packages/compiler --prelude prelude/Prelude.vuna --split 4
+./seed/bin/vuna-seed emit-c packages/compiler/apps/Main.vuna -o /tmp/split-c \
+  --root packages/compiler --prelude prelude/Prelude.vuna --split 4
 ```
 
-自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）、默认 8 组 split 固定点与 **62/62**
+自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）、默认 8 组 split 固定点与 **71/71**
 测试均通过。

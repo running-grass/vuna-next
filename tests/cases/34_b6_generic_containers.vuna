@@ -1,0 +1,30 @@
+-- Generic builtin containers: Array a and Map String v track element/value types.
+
+makeInts : () -> Array Int
+makeInts () =
+  let a = arrayNew () in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 2 in
+  let _ = arraySet a 0 10 in
+  a
+
+firstInt : Array Int -> Int
+firstInt a = arrayGet a 0
+
+makeTable : () -> Map String Int
+makeTable () =
+  let m = mapNew () in
+  let _ = mapSet m "a" 1 in
+  let _ = mapSet m "b" 2 in
+  m
+
+lookupTable : Map String Int -> String -> Int -> Int
+lookupTable m k d = mapGet m k d
+
+main : () ->{io} ()
+main () =
+  let
+    xs = makeInts ()
+    t = makeTable ()
+    ks = mapKeys t
+  in println (strFromInt (firstInt xs) ++ "," ++ strFromInt (lookupTable t "b" 0) ++ "," ++ strFromInt (arrayLength ks))

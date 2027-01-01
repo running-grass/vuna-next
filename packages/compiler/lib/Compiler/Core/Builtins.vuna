@@ -1,0 +1,77 @@
+import Compiler.Core.Syntax
+-- ---------------------------------------------------------------
+-- Builtins table
+-- ---------------------------------------------------------------
+
+export makeBuiltins () =
+  let m = mapNew () in
+  let _ = addBuiltin m "strLength" 1 RbInt "rt_str_length" in
+  let _ = addBuiltin m "strAt" 2 RbInt "rt_str_at" in
+  let _ = addBuiltin m "strSubstring" 3 RbStr "rt_str_substring" in
+  let _ = addBuiltin m "strFromInt" 1 RbStr "rt_str_from_int" in
+  let _ = addBuiltin m "strToInt" 1 RbInt "rt_str_to_int" in
+  let _ = addBuiltin m "strFromCode" 1 RbStr "rt_str_from_code" in
+  let _ = addBuiltin m "strConcat" 2 RbStr "rt_str_concat" in
+  let _ = addBuiltin m "strConcatArray" 1 RbStr "rt_str_concat_arr" in
+  let _ = addBuiltin m "strEq" 2 RbBool "rt_str_eq" in
+  let _ = addBuiltin m "showValue" 1 RbStr "rt_show_val" in
+  let _ = addBuiltin m "__vn_panic" 1 RbAny "rt_panic_val" in
+  let _ = addBuiltin m "charToInt" 1 RbInt "rt_char_to_int" in
+  let _ = addBuiltin m "intToChar" 1 RbAny "rt_int_to_char" in
+  let _ = addBuiltin m "charToString" 1 RbStr "rt_char_to_string" in
+  let _ = addBuiltin m "intToFloat" 1 RbAny "rt_int_to_float" in
+  let _ = addBuiltin m "floatToInt" 1 RbInt "rt_float_to_int" in
+  let _ = addBuiltin m "strFromFloat" 1 RbStr "rt_str_from_float" in
+  let _ = addBuiltin m "strToFloat" 1 RbAny "rt_str_to_float" in
+  let _ = addBuiltin m "refl" 1 RbUnit "rt_refl" in
+  let _ = addBuiltin m "print" 1 RbUnit "rt_print" in
+  let _ = addBuiltin m "println" 1 RbUnit "rt_println" in
+  let _ = addBuiltin m "eprint" 1 RbUnit "rt_eprint" in
+  let _ = addBuiltin m "eprintln" 1 RbUnit "rt_eprintln" in
+  let _ = addBuiltin m "readFile" 1 RbStr "rt_read_file" in
+  let _ = addBuiltin m "writeFile" 2 RbUnit "rt_write_file" in
+  let _ = addBuiltin m "fileExists" 1 RbBool "rt_file_exists" in
+  let _ = addBuiltin m "system" 1 RbInt "rt_system" in
+  let _ = addBuiltin m "exit" 1 RbUnit "rt_exit" in
+  let _ = addBuiltin m "argCount" 1 RbInt "rt_arg_count" in
+  let _ = addBuiltin m "argAt" 1 RbStr "rt_arg_at" in
+  let _ = addBuiltin m "arrayNew" 1 RbAny "rt_array_new" in
+  let _ = addBuiltin m "arrayPush" 2 RbUnit "rt_array_push" in
+  let _ = addBuiltin m "arrayGet" 2 RbAny "rt_array_get" in
+  let _ = addBuiltin m "arraySet" 3 RbUnit "rt_array_set" in
+  let _ = addBuiltin m "arraySetRaw" 3 RbUnit "rt_array_set" in
+  let _ = addBuiltin m "arrayClear" 1 RbUnit "rt_array_clear" in
+  let _ = addBuiltin m "arrayLength" 1 RbInt "rt_array_length" in
+  let _ = addBuiltin m "mapNew" 1 RbAny "rt_map_new" in
+  let _ = addBuiltin m "mapSet" 3 RbUnit "rt_map_set" in
+  let _ = addBuiltin m "mapGet" 3 RbAny "rt_map_get" in
+  let _ = addBuiltin m "mapHas" 2 RbBool "rt_map_has" in
+  let _ = addBuiltin m "mapRemove" 2 RbUnit "rt_map_remove" in
+  let _ = addBuiltin m "mapKeys" 1 RbAny "rt_map_keys" in
+  let _ = addBuiltin m "firstOf" 1 RbAny "rt_first" in
+  let _ = addBuiltin m "secondOf" 1 RbAny "rt_second" in
+  let _ = addBuiltin m "natFromInt" 1 RbAny "rt_nat_from_int" in
+  let _ = addBuiltin m "now" 1 RbInt "rt_now" in
+  let _ = addBuiltin m "getEnv" 1 RbStr "rt_get_env" in
+  let _ = addBuiltin m "removeFile" 1 RbInt "rt_remove_file" in
+  let _ = addBuiltin m "bitAnd" 2 RbInt "rt_bit_and" in
+  let _ = addBuiltin m "bitOr" 2 RbInt "rt_bit_or" in
+  let _ = addBuiltin m "bitXor" 2 RbInt "rt_bit_xor" in
+  let _ = addBuiltin m "bitNot" 1 RbInt "rt_bit_not" in
+  let _ = addBuiltin m "bitShl" 2 RbInt "rt_bit_shl" in
+  let _ = addBuiltin m "bitShr" 2 RbInt "rt_bit_shr" in
+  let _ = addBuiltin m "natToInt" 1 RbInt "rt_nat_to_int" in
+  let _ = addBuiltin m "natAdd" 2 RbAny "rt_nat_add" in
+  let _ = addBuiltin m "natSub" 2 RbAny "rt_nat_sub" in
+  let _ = addBuiltin m "natMul" 2 RbAny "rt_nat_mul" in
+  let _ = addBuiltin m "sqrt" 1 RbAny "rt_sqrt" in
+  let _ = addBuiltin m "abs" 1 RbAny "rt_abs" in
+  let _ = addBuiltin m "floatToIntTrunc" 1 RbInt "rt_float_to_int" in
+  let _ = addBuiltin m "recReplaceValue" 3 RbAny "rt_rec_replace_value" in
+  m
+
+export addBuiltin m name arity result cfunc =
+  mapSet m name { biName = name, biArity = arity, biResult = result, biCfunc = cfunc }
+
+export gBuiltins = makeBuiltins ()
+

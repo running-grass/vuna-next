@@ -7,12 +7,11 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已完成前端语法/标准库扩充、
 编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀、`where` 局部绑定、
 字面量扩展和更多标准库组合子）**：
-`bootstrap/apps/Main.vuna` 及其 `bootstrap/apps/Compiler/` 下的模块
-（`Ast` / `Util` / `State` / `Lexer` / `Parser`，其余加载/解析/类型检查/代码生成/CLI
-仍在 `Main.vuna`）是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 /
+`packages/compiler/apps/Main.vuna` 及其 `packages/compiler/lib/Compiler/` 下的模块
+（`Base` / `Surface` / `Core` / `Codegen` 四层，详见 `docs/architecture.md`）是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 /
 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap 子集
 并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
-已从仓库删除（git 历史保留），当前唯一编译器实现是 `bootstrap/apps/Main.vuna`。
+已从仓库删除（git 历史保留），当前唯一编译器实现是 `packages/compiler/apps/Main.vuna`。
 
 **不使用 `bootstrap.lock`**：自举锚点是提交在 git 的生成 C
 `seed/c/`（默认 8 组切片：`vn_split.h` + `vn_0.c` … `vn_7.c`）；每轮迭代用当前
@@ -26,8 +25,14 @@ ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 
 ## 目录
 
 ```text
-bootstrap/apps/Main.vuna  自举编译器入口（加载/解析/类型与效应检查/代码生成/CLI）
-bootstrap/apps/Compiler/  编译器子模块：Ast / Util / State / Lexer / Parser
+packages/compiler/            自举编译器包
+  vuna.toml                  包清单（当前 [package] name = "compiler"）
+  apps/Main.vuna             编译器入口 / CLI（Apps.Main）
+  lib/Compiler/Base/         通用工具 / 诊断 / fresh ID 计数
+  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader
+  lib/Compiler/Core/         core IR / Types / Effects / Resolve / Infer / ModuleCheck / ModuleResolve / Program / Specialize
+  lib/Compiler/Codegen/      Dce / FreeVars / Lambdas / Emit / Program / Split / Common
+  tests/                     包内测试预留目录
 runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
 lib/Base/Compat.vuna      短期 Base 兼容层公共 helper（Base.* 重导出）
@@ -513,7 +518,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - 代码生成可达性裁剪（DCE）：从 `main` 实体出发遍历已解析 IR，只发射可达的顶层
     函数/值/lambda；动态类型类方法调用会保守标记所有匹配实例方法；编译器生成的 C
     从 110,466 行/2,678,302 B 降到 104,695 行/2,553,029 B（`fn_*` 1,966 → 1,766）；
-  - 编译器源码渐进切分：新增 `bootstrap/apps/Compiler/{Ast,Util,State,Lexer,Parser}.vuna`，
+  - 编译器源码渐进切分：新增 `packages/compiler/lib/Compiler/{Ast,Util,State,Lexer,Parser}.vuna`，
     `Main.vuna` 从 8,905 行降至 5,944 行（各模块 165/150/49/613/2,203 行）；
     后续可继续把 Loader/Resolver/TypeChecker/Codegen 拆出；
   - `scripts/update-seed.sh` 改为两阶段引导：先由当前 seed 编译当前源码得到 stage
@@ -577,7 +582,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 
 ### 编译器源码 typed 重写与锚点切换
 
-- `bootstrap/apps/Main.vuna` 内部使用 typed ADT 表示各类 kind 标签：`TokenKind`、
+- `packages/compiler/apps/Main.vuna` 内部使用 typed ADT 表示各类 kind 标签：`TokenKind`、
   `ExprKind`、`SurfaceTypeKind`、`InternalTypeKind`、`PatternKind`、`DeclKind`、
   `ExportKind`、`BuiltinResultKind`、`ResolvedKind`；第二阶段继续把 `HandlerKind`
   （`HkFun`/`HkCtl`/`HkLinearCtl`/`HkFinalCtl`）改为 typed ADT，并在代码生成边界
@@ -586,6 +591,18 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   `lpushTok` / `isContentTokenKind` / `lemit` / `handlerKindToInt` 加上类型签名。
 - 这是编译器源码向 typed data/record 重写的第一步；大量 AST 节点仍以动态记录/
   数组/Map 表示、多数函数仍未签名，后续 B6 继续逐步消除 gradual `Any` 边界。
+- 检查器与终止检查首批修复：`case` 每个分支克隆 scrutinee 类型（未知类型变量仍从
+  分支统一），使索引类型的分支局部精化不再泄漏到其他分支；模块内函数调用图按 SCC
+  检查互递归终止（每个递归调用必须结构减小），并移除把 `n + 1` 误判为减小的规则。
+  编译器状态 `State.vuna` 的计数器与 `Main.vuna` 的 root 配置改为 typed record，
+  替换魔法下标数组。
+- 容器与字面量：内建 `Array a` / `Map String v` 获得泛型 scheme（`arrayNew` /
+  `arrayPush` / `arrayGet` / `arraySet` / `mapSet` / `mapGet` / `mapKeys` 等），
+  `Array` / `Map` 表面类型可带参数；类型检查阶段的整数字面量改为柔性字面量变量，
+  与期望类型统一时按 `FromInt`（或 `Int`/`Nat`/`Float` 内建类型）校验并在定义末尾
+  默认回退到 `Int`，修复 `FromInt a => a` 等上下文的字面量检查。带约束的顶层无参值
+  按使用点具体类型做单态化克隆（`RValPoly` → `RTopVal` clone），测试增至 71/71；
+  性能观察见 `docs/performance.md` 第十七阶段。
 - 自举锚点 `seed/c/` 已切换到新编译器生成的 C 固定点。由于新覆盖检查
   允许 Prelude 中的 `index`/`vzipWith`，更新锚点时先用新编译器的前一阶段产物生成
   完整 C，再由其编译自身验证固定点；之后 `scripts/check-selfhost.sh` 的 C 固定点与
@@ -668,7 +685,7 @@ python3 tests/run.py --jobs 4 # 指定并行测试 worker 数
 ./seed/bin/vuna-seed emit-c examples/hello.vuna --split 0 -o /tmp/hello.c
 ```
 
-自举编译器 CLI（`bootstrap/apps/Main.vuna` 编译出来的 binary，默认构建到
+自举编译器 CLI（`packages/compiler/apps/Main.vuna` 编译出来的 binary，默认构建到
 `seed/bin/vuna-seed`）：
 `build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--runtime-obj path] [--cc cc] [--split N]`
 与 `emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`；从仓库根目录运行，
@@ -704,7 +721,7 @@ python3 tests/run.py --jobs 4 # 指定并行测试 worker 数
 
 | 阶段 | 内容 |
 |---|---|
-| B1（已完成，stage0 已删除） | 用 Bootstrap 子集重写编译器（`bootstrap/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/` |
+| B1（已完成，stage0 已删除） | 用 Bootstrap 子集重写编译器（`packages/compiler/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/` |
 | B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `tests/errors/` |
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |

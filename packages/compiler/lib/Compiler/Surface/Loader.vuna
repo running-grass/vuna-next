@@ -1,0 +1,72 @@
+import Compiler.Base.Util
+import Compiler.Surface.Parser
+import Compiler.Surface.Syntax
+-- | Source module loader and project root configuration.
+
+-- ---------------------------------------------------------------
+-- Loader
+-- ---------------------------------------------------------------
+
+-- Loader root configuration (typed record instead of magic-indexed array).
+export record RootPaths where
+  rootDir : String
+  preludeFile : String
+  entryName : String
+
+export makeRoot : () -> RootPaths
+export makeRoot () =
+  { rootDir = ".", preludeFile = "prelude/Prelude.vuna", entryName = "__Entry" }
+
+export gRootBox = arrayOf1 (makeRoot ())
+export rootPath : () -> String
+export rootPath () = (arrayGet gRootBox 0).rootDir
+export preludePath : () -> String
+export preludePath () = (arrayGet gRootBox 0).preludeFile
+export entryModuleName : () -> String
+export entryModuleName () = (arrayGet gRootBox 0).entryName
+
+export setProjectPaths root prelude entryName =
+  let r = arrayGet gRootBox 0 in
+  arraySet gRootBox 0 { r | rootDir = root, preludeFile = prelude, entryName = entryName }
+
+export pathForModule modname =
+  if modname == "Prelude" then preludePath ()
+  else if stringStartsWith modname "Apps." == 1 then
+    rootPath () ++ "/apps/" ++ moduleRelPath (strSubstring 5 (strLength modname - 5) modname)
+  else
+    rootPath () ++ "/lib/" ++ moduleRelPath modname
+
+export loadModule name path =
+  if mapHas gLoaded name then 0
+  else if mapHas gVisiting name then fail ("import cycle involving " ++ path)
+  else
+    let _ = mapSet gVisiting name 1 in
+    let ast = parseModule name path in
+    let decls = ast.mDecls in
+    let _ = loadImports ast decls 0 (arrayLength decls) in
+    let _ = mapRemove gVisiting name in
+    let _ = mapSet gLoaded name 1 in
+    arrayPush gLoadOrder ast
+
+export loadImports ast decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == DImport then
+        if d.module == "Prelude" && ast.mName == "Prelude" then 0
+        else loadModule d.module (pathForModule d.module)
+      else 0
+    in
+    loadImports ast decls (i + 1) n
+
+export loadProject root prelude entryPath =
+  let _ = setProjectPaths root prelude (entryModuleName ()) in
+  let _ = loadModule "Prelude" prelude in
+  loadModule (entryModuleName ()) entryPath
+
+
+-- Loader state tables (moved from State.vuna)
+export gLoadOrder = arrayNew ()
+export gLoaded = mapNew ()
+export gVisiting = mapNew ()

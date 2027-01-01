@@ -1,9 +1,9 @@
+import Compiler.Base.Util
+import Compiler.Surface.Fixity
+import Compiler.Surface.Lexer
+import Compiler.Surface.Syntax
 -- | Parser (extracted from Main.vuna).
 
-import Apps.Compiler.Ast
-import Apps.Compiler.Util
-import Apps.Compiler.State
-import Apps.Compiler.Lexer
 
 -- ---------------------------------------------------------------
 -- Parser
@@ -124,10 +124,6 @@ export isStopKeyword s =
 
 export isReservedWord s =
   isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with" || s == "return" || s == "fun" || s == "ctl" || s == "linear" || s == "final" || s == "do"
-
-export isLowerIdent s =
-  let c = strAt s 0 in
-  c >= 97 && c <= 122
 
 export parsePat () =
   let p = parsePatCon () in
@@ -479,10 +475,6 @@ export pPostfixLoop e =
     let field = expectIdent () in
     pPostfixLoop { k = EProj, base = e, field = field }
   else e
-
-export startsUpperIdent s =
-  let c = strAt s 0 in
-  if c >= 65 && c <= 90 then 1 else 0
 
 export pPrimary () =
   let t = pcur () in
@@ -968,12 +960,6 @@ export parseLetBindingPats pats =
     let _ = arrayPush pats (parsePatAtom ()) in
     parseLetBindingPats pats
 
-export copyArrayRange arr start end out =
-  if start >= end then 0
-  else
-    let _ = arrayPush out (arrayGet arr start) in
-    copyArrayRange arr (start + 1) end out
-
 export parseLambda () =
   let _ = expectSym "\\" in
   let params = arrayNew () in
@@ -1360,12 +1346,6 @@ export skipTypeRowLoop depth =
       else 0
     in
     skipTypeRowLoop depth
-
-export arrowChainArity ty =
-  if ty.k == StQual then arrowChainArity ty.body
-  else if ty.k != StArrow then 0
-  else if ty.implicit == 1 then arrowChainArity ty.ret
-  else 1 + arrowChainArity ty.ret
 
 export skipTypeToEol () =
   let t = pcur () in

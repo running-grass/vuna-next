@@ -1,0 +1,22 @@
+-- Indexed case expression: each branch gets its own copy of the scrutinee
+-- type so index refinement in one branch does not leak into another.
+
+data Nat2(..) : Type where
+  Z2 : Nat2
+  S2 : Nat2 -> Nat2
+
+data Vec2(..) : Nat2 -> Type -> Type where
+  VNil2 : {a : Type} -> Vec2 Z2 a
+  VCons2 : {n : Nat2} -> {a : Type} -> a -> Vec2 n a -> Vec2 (S2 n) a
+
+vecCase : {n : Nat2} -> {a : Type} -> Vec2 n a -> Int
+vecCase v = case v of
+  VNil2 => 0
+  VCons2 x xs => 1
+
+main : () ->{io} ()
+main () =
+  let
+    a = vecCase VNil2
+    b = vecCase (VCons2 7 VNil2)
+  in println (strFromInt a ++ "," ++ strFromInt b)

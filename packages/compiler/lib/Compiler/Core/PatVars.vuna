@@ -1,0 +1,45 @@
+import Compiler.Surface.Syntax
+-- | Pattern-bound identifier collection shared by checking and codegen.
+
+export markIds ids m val =
+  let _ = markIdsGo ids m val 0 (arrayLength ids) in
+  0
+
+export markIdsGo ids m val i n =
+  if i >= n then 0
+  else
+    let k = strFromInt (arrayGet ids i) in
+    let _ = if val == 0 then mapRemove m k else mapSet m k 1 in
+    markIdsGo ids m val (i + 1) n
+
+export patBoundIds pat =
+  let out = arrayNew () in
+  let _ = patBoundIdsGo pat out in
+  out
+
+export patBoundIdsGo pat out =
+  if pat.k == PVar then
+    arrayPush out pat.id
+  else if pat.k == PAs then
+    let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
+    patBoundIdsGo pat.pat out
+  else if pat.k == PCon then
+    patBoundIdsList pat.args out 0 (arrayLength pat.args)
+  else if pat.k == PTuple then
+    patBoundIdsList pat.items out 0 (arrayLength pat.items)
+  else if pat.k == PRecord then
+    patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields)
+  else 0
+
+export patBoundIdsList pats out i n =
+  if i >= n then 0
+  else
+    let _ = patBoundIdsGo (arrayGet pats i) out in
+    patBoundIdsList pats out (i + 1) n
+
+export patBoundIdsRecord fields out i n =
+  if i >= n then 0
+  else
+    let _ = patBoundIdsGo (arrayGet fields i).pat out in
+    patBoundIdsRecord fields out (i + 1) n
+

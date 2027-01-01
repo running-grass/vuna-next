@@ -1,0 +1,294 @@
+import Compiler.Base.Util
+import Compiler.Core.Resolve.Names
+import Compiler.Core.Resolve.Scope
+import Compiler.Core.Schemes
+import Compiler.Core.Syntax
+import Compiler.Core.Types
+import Compiler.Surface.Syntax
+-- ---------------- exhaustiveness checking ----------------
+
+export tyWildPat () = { k = PWild }
+
+export tyUnwrapAs p =
+  if p.k == PAs then tyUnwrapAs p.pat else p
+
+export tyPatIsWild p =
+  let q = tyUnwrapAs p in
+  q.k == PWild || q.k == PVar
+
+export tyTailTypes types =
+  let out = arrayNew () in
+  let _ = copyArrayRange types 1 (arrayLength types) out in
+  out
+
+export tyTailRow row =
+  let out = arrayNew () in
+  let _ = copyArrayRange row 1 (arrayLength row) out in
+  out
+
+export tyConcatArrays a b =
+  let out = arrayNew () in
+  let _ = tyPushAll a 0 (arrayLength a) out in
+  let _ = tyPushAll b 0 (arrayLength b) out in
+  out
+
+export tyPushAll arr i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet arr i) in
+    tyPushAll arr (i + 1) n out
+
+export tyWildcardRow n =
+  let out = arrayNew () in
+  let _ = fillTyWildPatArray out 0 n in
+  out
+
+export fillTyWildPatArray out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (tyWildPat ()) in
+    fillTyWildPatArray out (i + 1) n
+
+export tyMatrixExhaustive rows types =
+  let ncols = arrayLength types in
+  if ncols == 0 then
+    if arrayLength rows > 0 then 1 else 0
+  else if arrayLength rows == 0 then 0
+  else if tyColumnAllWild rows == 1 then
+    tyExhaustDefault rows types
+  else
+    let t0 = tyResolve (arrayGet types 0) in
+    let k = tyKind t0 in
+    if k == TyRecord then tyExhaustRecord rows types (tyNode t0)
+    else if k == TyTuple then tyExhaustTuple rows types (tyNode t0)
+    else if k == TyCon then
+      let name = arrayGet (tyNode t0) 1 in
+      if mapHas gTyCtors name then tyExhaustCtors rows types t0 (mapGet gTyCtors name 0) 0 (arrayLength (mapGet gTyCtors name 0))
+      else tyExhaustDefault rows types
+    else tyExhaustDefault rows types
+
+export tyColumnAllWild rows =
+  tyColumnAllWildGo rows 0 (arrayLength rows)
+
+export tyColumnAllWildGo rows i n =
+  if i >= n then 1
+  else
+    let row = arrayGet rows i in
+    if tyPatIsWild (arrayGet row 0) then tyColumnAllWildGo rows (i + 1) n
+    else 0
+
+export tyExhaustDefault rows types =
+  let restTypes = tyTailTypes types in
+  let defaultRows = arrayNew () in
+  let _ = tyCollectDefaultRows rows 0 (arrayLength rows) defaultRows in
+  if arrayLength defaultRows == 0 then 0
+  else tyMatrixExhaustive defaultRows restTypes
+
+export tyCollectDefaultRows rows i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let _ = if tyPatIsWild (arrayGet row 0) then arrayPush out (tyTailRow row) else 0 in
+    tyCollectDefaultRows rows (i + 1) n out
+
+export tyExhaustRecord rows types node =
+  let fields = arrayGet node 1 in
+  let keys = mapKeys fields in
+  let nf = arrayLength keys in
+  let fieldTys = arrayNew () in
+  let _ = tyRecordFieldTypes keys 0 nf fields fieldTys in
+  let newTypes = tyConcatArrays fieldTys (tyTailTypes types) in
+  let newRows = arrayNew () in
+  let _ = tySpecializeRecords rows keys 0 (arrayLength rows) newRows in
+  tyMatrixExhaustive newRows newTypes
+
+export tyRecordFieldTypes keys i n fields out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = arrayPush out (mapGet fields k 0) in
+    tyRecordFieldTypes keys (i + 1) n fields out
+
+export tySpecializeRecords rows keys i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let nf = arrayLength keys in
+    let sub = arrayNew () in
+    let _ =
+      if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
+      else if p0.k == PRecord then
+        tyRecordSubPats keys 0 nf p0.fields sub
+      else rFail "internal: record pattern expected during exhaustiveness"
+    in
+    let newRow = tyConcatArrays sub (tyTailRow row) in
+    let _ = arrayPush out newRow in
+    tySpecializeRecords rows keys (i + 1) n out
+
+export tyRecordSubPats keys i n fields out =
+  if i >= n then 0
+  else
+    let key = arrayGet keys i in
+    let _ = arrayPush out (tyRecordFieldPat fields key 0 (arrayLength fields)) in
+    tyRecordSubPats keys (i + 1) n fields out
+
+export tyRecordFieldPat fields label i n =
+  if i >= n then tyWildPat ()
+  else
+    let f = arrayGet fields i in
+    if f.label == label then f.pat
+    else tyRecordFieldPat fields label (i + 1) n
+
+export tyExhaustTuple rows types node =
+  let items = arrayGet node 1 in
+  let nf = arrayLength items in
+  let newTypes = tyConcatArrays items (tyTailTypes types) in
+  let newRows = arrayNew () in
+  let _ = tySpecializeTuples rows nf 0 (arrayLength rows) newRows in
+  tyMatrixExhaustive newRows newTypes
+
+export tySpecializeTuples rows nf i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let sub = arrayNew () in
+    let _ =
+      if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
+      else if p0.k == PTuple then
+        if arrayLength p0.items != nf then rFail "internal: tuple pattern arity mismatch during exhaustiveness"
+        else tyPushAll p0.items 0 nf sub
+      else rFail "internal: tuple pattern expected during exhaustiveness"
+    in
+    let newRow = tyConcatArrays sub (tyTailRow row) in
+    let _ = arrayPush out newRow in
+    tySpecializeTuples rows nf (i + 1) n out
+
+export tyCompatible a b =
+  let ra = tyNormalize a in
+  let rb = tyNormalize b in
+  if ra == rb then 1
+  else
+    let ka = tyKind ra in
+    let kb = tyKind rb in
+    if ka == TyAny || kb == TyAny || ka == TyVar || kb == TyVar then 1
+    else if isIntNatTyCon ra rb == 1 then 1
+    else if ka == TyRigid || kb == TyRigid then 0
+    else if ka != kb then 0
+    else if ka == TyCon || ka == TyTermCon then
+      let na = tyNode ra in
+      let nb = tyNode rb in
+      if arrayGet na 1 != arrayGet nb 1 then 0
+      else tyCompatibleLists (arrayGet na 2) (arrayGet nb 2) 0 (arrayLength (arrayGet na 2))
+    else if ka == TyApp && kb == TyApp then
+      let na = tyNode ra in
+      let nb = tyNode rb in
+      if tyCompatible (arrayGet na 1) (arrayGet nb 1) == 0 then 0
+      else tyCompatible (arrayGet na 2) (arrayGet nb 2)
+    else if ka == TyTuple then
+      let ia = arrayGet (tyNode ra) 1 in
+      let ib = arrayGet (tyNode rb) 1 in
+      if arrayLength ia != arrayLength ib then 0
+      else tyCompatibleLists ia ib 0 (arrayLength ia)
+    else 1
+
+export tyCompatibleLists a b i n =
+  if i >= n then 1
+  else if arrayLength a != arrayLength b then 0
+  else if tyCompatible (arrayGet a i) (arrayGet b i) == 1 then tyCompatibleLists a b (i + 1) n
+  else 0
+
+export tyCloneFreshTypes types =
+  let vars = arrayNew () in
+  let seen = mapNew () in
+  let _ = tyFreeVarsList types vars seen 0 (arrayLength types) in
+  let subst = mapNew () in
+  let _ = tyCloneFreshVars vars 0 (arrayLength vars) subst in
+  let out = arrayNew () in
+  let _ = tyCloneSubstList types out subst 0 (arrayLength types) in
+  out
+
+export tyCloneSubstList arr out subst i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (tyCloneSubst (arrayGet arr i) subst) in
+    tyCloneSubstList arr out subst (i + 1) n
+
+-- Each constructor branch gets a fresh copy of all remaining column types.
+-- Unifying the constructor result index with column 0 then propagates the
+-- index constraints to dependent types in later columns (e.g. Fin n / Vec n a).
+export tyExhaustCtors rows types t0 ctors i n =
+  if i >= n then 1
+  else
+    let ci = arrayGet ctors i in
+    let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
+    let parts = tySplitArrows cty in
+    let typesC = tyCloneFreshTypes types in
+    let t0c = tyResolve (arrayGet typesC 0) in
+    if tyCompatible parts.ret t0c == 0 then
+      tyExhaustCtors rows types t0 ctors (i + 1) n
+    else
+      let _ = tyUnify parts.ret t0c in
+      let argTys = parts.args in
+      let argc = arrayLength argTys in
+      let newRows = arrayNew () in
+      let _ = tySpecializeCtor rows ci.ciId argc 0 (arrayLength rows) newRows in
+      if arrayLength newRows == 0 then 0
+      else
+        let newTypes = tyConcatArrays argTys (tyTailTypes typesC) in
+        if tyMatrixExhaustive newRows newTypes == 0 then 0
+        else tyExhaustCtors rows types t0 ctors (i + 1) n
+
+export tySpecializeCtor rows cid argc i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let _ =
+      if tyPatIsWild p0 then
+        let sub = tyWildcardRow argc in
+        let newRow = tyConcatArrays sub (tyTailRow row) in
+        arrayPush out newRow
+      else if p0.k == PCon && p0.cid == cid then
+        let newRow = tyConcatArrays p0.args (tyTailRow row) in
+        arrayPush out newRow
+      else if p0.k == PInt && p0.v == 0 && cid == findCtorIdByName "Zero" then
+        let newRow = tyTailRow row in
+        arrayPush out newRow
+      else 0
+    in
+    tySpecializeCtor rows cid argc (i + 1) n out
+
+export checkCaseExhaustive alts scrutTy =
+  let sr = tyResolve scrutTy in
+  if tyKind sr == TyAny then 0
+  else
+    let rows = arrayNew () in
+    let _ = caseAltRows alts 0 (arrayLength alts) rows in
+    let types = arrayOf1 scrutTy in
+    if tyMatrixExhaustive rows types == 1 then 0
+    else rFail "type error: non-exhaustive case pattern match"
+
+export caseAltRows alts i n rows =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let _ = arrayPush rows (arrayOf1 a.rpat) in
+    caseAltRows alts (i + 1) n rows
+
+export checkFunctionExhaustive name cls paramTys =
+  if arrayLength paramTys == 0 then 0
+  else
+    let rows = arrayNew () in
+    let _ = funClauseRows cls 0 (arrayLength cls) rows in
+    if tyMatrixExhaustive rows paramTys == 1 then 0
+    else rFail ("type error: non-exhaustive patterns in function '" ++ name ++ "'")
+
+export funClauseRows cls i n rows =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let _ = arrayPush rows c.rcPats in
+    funClauseRows cls (i + 1) n rows
+

@@ -62,12 +62,12 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 
 ### C. 纯旧仓库兼容债（清理时删除/隔离）
 
-- `bootstrap/apps/Compiler/Lexer.vuna`：
+- `packages/compiler/lib/Compiler/Surface/Lexer.vuna`：
   - `@vuna@...` 内部标识符扫描；
   - 标识符尾部 `!`；
   - `\$` 转义；
   - 放宽 `consistent indentation` / 残余缩进逻辑（若 0.2 不需要旧式宽松布局）。
-- `bootstrap/apps/Main.vuna`：
+- `packages/compiler/lib/Compiler/Core/{Resolve/Expr,ModuleResolve,Infer}.vuna`：
   - 旧内部原语/宏占位内置：`log!`、`mark!`、`name!`、大量 `@vuna@*`/`prim_*`/`float*` 占位；
   - 同名构造子启发式：`Rt*` 偏好 `IrRtContractSym`、`UnknownClass`/`AmbiguousName`
     偏好 `RnError`；
@@ -87,7 +87,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
   - 对既有短期 bench 兼容层的本轮扩展（`Map`/`Queue`/`Array`/`List`/`Vec`/`Bits`/`Compat`）。
   - 注意：基线的短期 `lib/Base` 兼容层仍服务于 bench 93/93，清理时先保留基线版本；
     是否把 `lib/` 演进成正式标准库需要单独设计，不能把旧兼容层直接当 0.2 标准库。
-- `bootstrap/apps/Compiler/State.vuna` 中为兼容生成新增的字段：
+- `packages/compiler/lib/Compiler/Core/Tables.vuna`（原 `State.vuna`）中为兼容生成新增的字段：
   - `gRecordFieldNames`、`gFieldSelectorFns`（若要正式支持记录字段选择器则重写）。
 - `docs/compat.md`：归档或删除，不作为 0.2 规范；后续由正式语言参考取代。
 

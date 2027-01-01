@@ -1,0 +1,180 @@
+import Compiler.Base.Ids
+import Compiler.Base.Util
+import Compiler.Core.Resolve.Names
+import Compiler.Core.Resolve.Scope
+import Compiler.Core.SurfaceTypes
+import Compiler.Core.Tables
+import Compiler.Surface.Syntax
+-- ---------------- pattern resolution ----------------
+
+export resolvePat pat scope seen =
+  if pat.k == PWild then { k = PWild }
+  else if pat.k == PVar then
+    let name = pat.name in
+    let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
+    let vid = freshVarId () in
+    let _ = mapSet seen name 1 in
+    let _ = mapSet scope name vid in
+    { k = PVar, id = vid, name = name }
+  else if pat.k == PInt then { k = PInt, v = pat.v }
+  else if pat.k == PChar then { k = PChar, v = pat.v }
+  else if pat.k == PFloat then { k = PFloat, v = pat.v }
+  else if pat.k == PString then { k = PString, v = pat.v }
+  else if pat.k == PUnit then
+    let ci = lookupUnitCtor () in
+    { k = PCon, cid = ci.ciId, name = "Unit", args = arrayNew () }
+  else if pat.k == PCon then
+    let ci = resolveCtorName pat.name in
+    let args = pat.args in
+    let _ = if ci.ciArity != arrayLength args then rFail ("constructor '" ++ pat.name ++ "' expects " ++ strFromInt ci.ciArity ++ " args") else 0 in
+    let rargs = arrayNew () in
+    let _ = resolvePatList args 0 (arrayLength args) scope seen rargs in
+    { k = PCon, cid = ci.ciId, name = ci.ciName, args = rargs }
+  else if pat.k == PList then
+    let nil = lookupNilCtor () in
+    let cons = lookupConsCtor () in
+    let _ = if cons.ciArity != 2 then rFail "list cons constructor must have arity 2" else 0 in
+    let items = pat.items in
+    let ritems = arrayNew () in
+    let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
+    let resBox = arrayNew () in
+    let _ = arrayPush resBox { k = PCon, cid = nil.ciId, name = nil.ciName, args = arrayNew () } in
+    let _ = buildPatList ritems (arrayLength ritems - 1) cons resBox in
+    arrayGet resBox 0
+  else if pat.k == PCons then
+    let cons = lookupConsCtor () in
+    let _ = if cons.ciArity != 2 then rFail "list cons constructor must have arity 2" else 0 in
+    let h = resolvePat pat.head scope seen in
+    let t = resolvePat pat.tail scope seen in
+    let args = arrayNew () in
+    let _ = arrayPush args h in
+    let _ = arrayPush args t in
+    { k = PCon, cid = cons.ciId, name = cons.ciName, args = args }
+  else if pat.k == PTuple then
+    let items = pat.items in
+    let ritems = arrayNew () in
+    let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
+    { k = PTuple, items = ritems }
+  else if pat.k == PRecord then
+    let fields = pat.fields in
+    let rfields = arrayNew () in
+    let _ = resolveRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
+    { k = PRecord, fields = rfields, open = pat.open }
+  else if pat.k == PAs then
+    let name = pat.name in
+    if name == "_" then
+      let inner = resolvePat pat.pat scope seen in
+      { k = PAs, id = 0 - 1, name = "_", pat = inner }
+    else
+      let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
+      let vid = freshVarId () in
+      let _ = mapSet seen name 1 in
+      let _ = mapSet scope name vid in
+      let inner = resolvePat pat.pat scope seen in
+      { k = PAs, id = vid, name = name, pat = inner }
+  else if pat.k == PNamedCtor then resolveNamedCtorPat pat scope seen
+  else rFail "unsupported pattern"
+
+export checkNamedFieldUnique fields seen i n =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = if mapHas seen f.label then rFail ("duplicate named field '" ++ f.label ++ "'") else 0 in
+    let _ = mapSet seen f.label 1 in
+    checkNamedFieldUnique fields seen (i + 1) n
+
+export findNamedFieldIndex fields label i n =
+  if i >= n then 0 - 1
+  else
+    let f = arrayGet fields i in
+    if f.label == label then i else findNamedFieldIndex fields label (i + 1) n
+
+export checkFieldsKnown fields expected i n what =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = if arrayHasStr expected f.label == 1 then 0 else rFail (what ++ " has no field '" ++ f.label ++ "'") in
+    checkFieldsKnown fields expected (i + 1) n what
+
+export resolveNamedCtorPat pat scope seen =
+  if hasCtorName pat.name == 1 then
+    let ci = resolveCtorName pat.name in
+    let cfields = ci.ciFields in
+    let fields = pat.fields in
+    let _ = if arrayLength cfields == 0 then rFail ("constructor '" ++ ci.ciName ++ "' has no named fields") else 0 in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields cfields 0 (arrayLength fields) ("constructor '" ++ ci.ciName ++ "'") in
+    let _ = if pat.open == 0 && arrayLength fields != arrayLength cfields then
+      rFail ("constructor '" ++ ci.ciName ++ "' named pattern expects " ++ strFromInt (arrayLength cfields) ++ " fields")
+    else 0 in
+    let args = arrayNew () in
+    let _ =
+      if pat.open == 1 then
+        let _ = resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 1 scope seen args in 0
+      else
+        resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 0 scope seen args
+    in
+    { k = PCon, cid = ci.ciId, name = ci.ciName, args = args }
+  else if hasTypeInfoName pat.name == 1 then
+    let tinfo = lookupTypeInfo pat.name in
+    let _ = if tinfo.tiIsRecord != 1 then rFail ("type '" ++ tinfo.tiName ++ "' is not a record or constructor") else 0 in
+    let fields = pat.fields in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields tinfo.tiFields 0 (arrayLength fields) ("record '" ++ tinfo.tiName ++ "'") in
+    let _ = if pat.open == 0 && arrayLength fields != arrayLength tinfo.tiFields then
+      rFail ("record '" ++ tinfo.tiName ++ "' named pattern expects all fields or '..'")
+    else 0 in
+    let rfields = arrayNew () in
+    let _ = resolveNamedRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
+    { k = PRecord, fields = rfields, open = pat.open }
+  else rFail ("unknown constructor or record type '" ++ pat.name ++ "'")
+
+export resolveNamedCtorPatArgs cfields fields i n isOpen scope seen args =
+  if i >= n then 0
+  else
+    let label = arrayGet cfields i in
+    let idx = findNamedFieldIndex fields label 0 (arrayLength fields) in
+    let _ =
+      if idx >= 0 then
+        let rf = arrayGet fields idx in
+        arrayPush args (resolvePat rf.pat scope seen)
+      else if isOpen == 1 then
+        arrayPush args { k = PWild }
+      else
+        rFail ("missing named field '" ++ label ++ "'")
+    in
+    resolveNamedCtorPatArgs cfields fields (i + 1) n isOpen scope seen args
+
+export resolveNamedRecordPatFields fields i n scope seen out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let rp = resolvePat f.pat scope seen in
+    let _ = arrayPush out { fid = fieldId f.label, label = f.label, pat = rp } in
+    resolveNamedRecordPatFields fields (i + 1) n scope seen out
+
+export resolvePatList pats i n scope seen out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolvePat (arrayGet pats i) scope seen) in
+    resolvePatList pats (i + 1) n scope seen out
+
+export buildPatList ritems i cons resBox =
+  if i < 0 then 0
+  else
+    let item = arrayGet ritems i in
+    let args = arrayNew () in
+    let _ = arrayPush args item in
+    let _ = arrayPush args (arrayGet resBox 0) in
+    let _ = arraySet resBox 0 { k = PCon, cid = cons.ciId, name = cons.ciName, args = args } in
+    buildPatList ritems (i - 1) cons resBox
+
+export resolveRecordPatFields fields i n scope seen out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let fid = fieldId f.label in
+    let rp = resolvePat f.pat scope seen in
+    let _ = arrayPush out { fid = fid, label = f.label, pat = rp } in
+    resolveRecordPatFields fields (i + 1) n scope seen out
+

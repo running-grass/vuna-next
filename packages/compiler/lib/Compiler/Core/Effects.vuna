@@ -1,0 +1,62 @@
+import Compiler.Base.Util
+import Compiler.Core.Resolve.Scope
+import Compiler.Core.Types
+-- ---------------- effect collectors ----------------
+
+export makeEffFrame () = { efLabels = mapNew (), efTails = arrayNew () }
+
+export effPush () =
+  let f = makeEffFrame () in
+  let top = arrayGet gEffTopBox 0 in
+  let _ = arrayEnsureSet gEffStack top f in
+  let _ = arraySet gEffTopBox 0 (top + 1) in
+  f
+
+export effPop () =
+  let top = arrayGet gEffTopBox 0 in
+  if top <= 0 then rFail "internal: effect stack underflow"
+  else arraySet gEffTopBox 0 (top - 1)
+
+export effCurrent () =
+  let top = arrayGet gEffTopBox 0 in
+  if top <= 0 then rFail "internal: effect stack empty"
+  else arrayGet gEffStack (top - 1)
+
+export effMergeInto outer inner =
+  let keys = mapKeys inner.efLabels in
+  let _ = effMergeLabels keys 0 (arrayLength keys) inner.efLabels outer.efLabels in
+  let _ = effMergeTails inner.efTails 0 (arrayLength inner.efTails) outer.efTails in
+  0
+
+export effMergeLabels keys i n src dst =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet dst k (mapGet src k 0) in
+    effMergeLabels keys (i + 1) n src dst
+
+export effMergeTails tails i n dst =
+  if i >= n then 0
+  else
+    let t = arrayGet tails i in
+    let _ = if rowArrayHasId dst t == 1 then 0 else arrayPush dst t in
+    effMergeTails tails (i + 1) n dst
+
+export effFrameAddRow frame rowId =
+  let f = rowFlatten rowId in
+  let keys = mapKeys f.labels in
+  let _ = effMergeLabels keys 0 (arrayLength keys) f.labels frame.efLabels in
+  let _ = effMergeTails f.tails 0 (arrayLength f.tails) frame.efTails in
+  0
+
+export effAddRow rowId = effFrameAddRow (effCurrent ()) rowId
+
+export effAddLabel label =
+  let f = effCurrent () in
+  mapSet f.efLabels label 1
+
+export effFrameToRow frame =
+  let lm = mapCopy frame.efLabels in
+  let ts = arrayCopy frame.efTails in
+  tyRowId lm ts
+

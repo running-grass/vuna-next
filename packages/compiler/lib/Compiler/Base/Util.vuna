@@ -148,3 +148,36 @@ export arrayOf x =
   let a = arrayNew () in
   let _ = arrayPush a x in
   a
+
+-- Shared small helpers (moved out of Main/Parser).
+export arrayOf1 a =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  x
+
+export arrayOf2 a b =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  let _ = arrayPush x b in
+  x
+
+export arrayOf3 a b c =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  let _ = arrayPush x b in
+  let _ = arrayPush x c in
+  x
+
+export copyArrayRange arr start end out =
+  if start >= end then 0
+  else
+    let _ = arrayPush out (arrayGet arr start) in
+    copyArrayRange arr (start + 1) end out
+
+export isLowerIdent s =
+  let c = strAt s 0 in
+  c >= 97 && c <= 122
+
+export startsUpperIdent s =
+  let c = strAt s 0 in
+  if c >= 65 && c <= 90 then 1 else 0

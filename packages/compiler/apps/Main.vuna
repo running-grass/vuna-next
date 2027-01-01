@@ -1,0 +1,167 @@
+import Compiler.Base.Util
+import Compiler.Codegen.Program
+import Compiler.Codegen.Split
+import Compiler.Core.Program
+import Compiler.Surface.Loader
+-- ---------------------------------------------------------------
+-- CLI
+-- ---------------------------------------------------------------
+
+export compileToC entry root prelude =
+  let _ = loadProject root prelude entry in
+  let _ = resolveProject () in
+  let c = generateProgramC () in
+  c
+
+export mkdirDir dir =
+  let rc = system ("mkdir -p " ++ dir) in
+  if rc != 0 then fail ("cannot create directory: " ++ dir) else 0
+
+export writeSplitUnits dir units i n =
+  if i >= n then 0
+  else
+    let path = dir ++ "/vn_" ++ strFromInt i ++ ".c" in
+    let _ = writeFile path (arrayGet units i) in
+    writeSplitUnits dir units (i + 1) n
+
+export writeSplitProgram dir prog =
+  let _ = mkdirDir dir in
+  let _ = writeFile (dir ++ "/vn_split.h") prog.header in
+  writeSplitUnits dir prog.units 0 (arrayLength prog.units)
+
+export compileToSplitDir dir entry root prelude =
+  let _ = loadProject root prelude entry in
+  let _ = resolveProject () in
+  let prog = generateProgramC () in
+  writeSplitProgram dir prog
+
+export optGet opts key def = if mapHas opts key then mapGet opts key 0 else def
+
+export parseCliArgs i n opts entryBox =
+  if i >= n then 0
+  else
+    let arg = argAt i in
+    if arg == "-o" || arg == "--out" then
+      let _ = mapSet opts "out" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--emit-c" then
+      let _ = mapSet opts "emitC" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--root" then
+      let _ = mapSet opts "root" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--prelude" then
+      let _ = mapSet opts "prelude" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--runtime" then
+      let _ = mapSet opts "runtime" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--runtime-obj" then
+      let _ = mapSet opts "runtimeObj" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--cc" then
+      let _ = mapSet opts "cc" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--split" then
+      let _ = mapSet opts "split" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if stringStartsWith arg "--" == 1 then
+      fail ("unknown option: " ++ arg)
+    else
+      let _ = arraySet entryBox 0 arg in
+      parseCliArgs (i + 1) n opts entryBox
+
+export splitLaunchJobs arr genDir runtime cc i n =
+  if i >= n then 0
+  else
+    let src = genDir ++ "/vn_" ++ strFromInt i ++ ".c" in
+    let obj = genDir ++ "/vn_" ++ strFromInt i ++ ".o" in
+    let _ = arrayPush arr (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " -c " ++ src ++ " -o " ++ obj ++ " & p" ++ strFromInt i ++ "=$!; ") in
+    splitLaunchJobs arr genDir runtime cc (i + 1) n
+
+export splitWaitJobs arr i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush arr ("wait $p" ++ strFromInt i ++ " || exit 1; ") in
+    splitWaitJobs arr (i + 1) n
+
+export splitObjList arr genDir i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush arr (genDir ++ "/vn_" ++ strFromInt i ++ ".o ") in
+    splitObjList arr genDir (i + 1) n
+
+export splitBuildCommand genDir runtime cc outPath n runtimeObj =
+  let parts = arrayNew () in
+  let _ = arrayPush parts ("rm -f " ++ genDir ++ "/vn_*.o; ") in
+  let _ = splitLaunchJobs parts genDir runtime cc 0 n in
+  let _ = splitWaitJobs parts 0 n in
+  let objs = arrayNew () in
+  let _ = splitObjList objs genDir 0 n in
+  let rt = if runtimeObj != "" then runtimeObj else runtime ++ "/vn_rt.c" in
+  let _ = arrayPush parts (cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " -I " ++ genDir ++ " " ++ cat objs ++ rt ++ " -o " ++ outPath ++ " -lm") in
+  cat parts
+
+export doBuildSplit opts entry outPath root prelude runtime cc runtimeObj =
+  let emitC = optGet opts "emitC" "" in
+  let genDir = if emitC != "" then emitC else outPath ++ ".gen" in
+  let _ = compileToSplitDir genDir entry root prelude in
+  let cmd = splitBuildCommand genDir runtime cc outPath (splitN ()) runtimeObj in
+  let rc = system cmd in
+  if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
+  else 0
+
+export doBuild opts entry =
+  let outPath = optGet opts "out" "a.out" in
+  let root = optGet opts "root" "." in
+  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let runtime = optGet opts "runtime" "runtime" in
+  let cc = optGet opts "cc" "cc" in
+  let runtimeObj = optGet opts "runtimeObj" "" in
+  if splitN () > 0 then
+    doBuildSplit opts entry outPath root prelude runtime cc runtimeObj
+  else
+    let cSource = compileToC entry root prelude in
+    let emitC = optGet opts "emitC" "" in
+    let _ = if emitC != "" then writeFile emitC cSource else 0 in
+    let genC = outPath ++ ".gen.c" in
+    let _ = writeFile genC cSource in
+    let rt = if runtimeObj != "" then runtimeObj else runtime ++ "/vn_rt.c" in
+    let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ rt ++ " -o " ++ outPath ++ " -lm" in
+    let rc = system cmd in
+    if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
+    else 0
+
+export doEmitC opts entry =
+  let root = optGet opts "root" "." in
+  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let outPath = optGet opts "emitC" (optGet opts "out" "") in
+  if outPath == "" then
+    let _ = setSplitN 0 in
+    let cSource = compileToC entry root prelude in
+    let _ = print cSource in
+    0
+  else if splitN () > 0 then
+    let _ = compileToSplitDir outPath entry root prelude in
+    0
+  else
+    let cSource = compileToC entry root prelude in
+    writeFile outPath cSource
+
+export main () =
+  let n = argCount () in
+  let _ = if n < 1 then fail "usage: vunac build <entry> -o <out> [--emit-c path] [--root dir]" else 0 in
+  let cmd = argAt 0 in
+  let opts = mapNew () in
+  let entryBox = arrayNew () in
+  let _ = arrayPush entryBox "" in
+  let _ = parseCliArgs 1 n opts entryBox in
+  let entry = arrayGet entryBox 0 in
+  let _ = if entry == "" then fail "missing entry file" else 0 in
+  let splitCount = strToInt (optGet opts "split" "8") in
+  let _ = if splitCount < 0 then fail "--split requires a non-negative integer" else 0 in
+  let _ = setSplitN splitCount in
+  if cmd == "build" then doBuild opts entry
+  else if cmd == "emit-c" then doEmitC opts entry
+  else fail ("unknown command: " ++ cmd)
+

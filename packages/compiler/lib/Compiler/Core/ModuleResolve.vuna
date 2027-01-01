@@ -1,0 +1,545 @@
+import Compiler.Base.Ids
+import Compiler.Base.Util
+import Compiler.Core.ModuleCheck
+import Compiler.Core.Resolve.Expr
+import Compiler.Core.Resolve.Names
+import Compiler.Core.Resolve.Pattern
+import Compiler.Core.Resolve.Scope
+import Compiler.Core.Schemes
+import Compiler.Core.SurfaceTypes
+import Compiler.Core.Tables
+import Compiler.Core.Types
+import Compiler.Surface.Syntax
+-- ---------------------------------------------------------------
+-- Module resolution
+-- ---------------------------------------------------------------
+
+export makeValInfo name modName vid =
+  let box = arrayNew () in
+  let _ = arrayPush box 0 in
+  { viId = vid, viName = name, viModule = modName, viExprBox = box, viSchemeBox = arrayNew (), viCName = "get_" ++ strFromInt vid ++ "_" ++ sanitizeC name }
+
+export makeFuncInfo name modName arity fid =
+  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiSchemeBox = arrayNew (), fiCheck = 0, fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
+
+export makeTemplateBox () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  a
+
+export makeModuleInfo name path =
+  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miExpEff = mapNew (), miExpOp = mapNew (), miExpMods = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew (), miLocalEff = mapNew (), miLocalOp = mapNew () }
+
+export pushClauseDecl clausesMap clauseNames decl =
+  if mapHas clausesMap decl.name then
+    arrayPush (mapGet clausesMap decl.name 0) decl
+  else
+    let a = arrayNew () in
+    let _ = arrayPush a decl in
+    let _ = mapSet clausesMap decl.name a in
+    arrayPush clauseNames decl.name
+
+export dataExportCtorNames decl ctors =
+  let out = arrayNew () in
+  let _ =
+    if decl.exportFlag == 1 then
+      if decl.exportCtorsKind == 1 then
+        iterateCtorNames ctors 0 (arrayLength ctors) out
+      else if decl.exportCtorsKind == 2 then
+        iterateCtorList ctors 0 (arrayLength ctors) decl.exportCtorList out
+      else 0
+    else 0
+  in
+  out
+
+export iterateCtorNames ctors i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet ctors i).cname in
+    iterateCtorNames ctors (i + 1) n out
+
+export iterateCtorList ctors i n names out =
+  if i >= n then 0
+  else
+    let cn = (arrayGet ctors i).cname in
+    let _ = if arrayHasStr names cn == 1 then arrayPush out cn else 0 in
+    iterateCtorList ctors (i + 1) n names out
+
+export makeDataParams decl =
+  let header = decl.params in
+  let hlen = arrayLength header in
+  let kArity = arrowChainArity decl.kindAst in
+  let n = if kArity > hlen then kArity else hlen in
+  let out = arrayCopy header in
+  let _ = fillSyntheticParams out hlen n in
+  out
+
+export fillSyntheticParams out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out ("$" ++ strFromInt i) in
+    fillSyntheticParams out (i + 1) n
+
+export resolveDataDecl info decl =
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = makeDataParams decl, tiCanonical = canonical, tiIsRecord = 0, tiIsAlias = 0, tiAliasAst = 0, tiTemplateBox = makeTemplateBox () } in
+  let ctors = decl.ctors in
+  let n = arrayLength ctors in
+  let _ = resolveDataCtors info tinfo ctors 0 n in
+  let exportedNames = dataExportCtorNames decl ctors in
+  let _ =
+    if decl.exportFlag == 1 then
+      let _ = exportCtorNames info decl.name exportedNames in
+      addExport info decl.name (exportEntry EkType tinfo decl.name exportedNames)
+    else 0
+  in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  0
+
+export resolveDataCtors info tinfo ctors i n =
+  if i >= n then 0
+  else
+    let cd = arrayGet ctors i in
+    let _ = if mapHas info.miLocalCtor cd.cname then rFail ("duplicate constructor '" ++ cd.cname ++ "'") else 0 in
+    let cid = freshCtorId () in
+    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity, ciTypeName = tinfo.tiCanonical, ciFields = cd.cfields, ciSchemeBox = arrayNew () } in
+    let _ = mapSet info.miLocalCtor cd.cname ci in
+    let _ = mapSet (rScopeC ()) cd.cname ci in
+    let _ = arrayPush gCtors ci in
+    let _ = arrayPush tinfo.tiCtors cd.cname in
+    resolveDataCtors info tinfo ctors (i + 1) n
+
+export exportCtorNames info typeName names =
+  let _ = exportCtorNamesGo info typeName names 0 (arrayLength names) in
+  0
+
+export exportCtorNamesGo info typeName names i n =
+  if i >= n then 0
+  else
+    let cn = arrayGet names i in
+    let ci = mapGet info.miLocalCtor cn 0 in
+    let _ = addExport info cn (exportEntry EkCtor ci typeName (arrayNew ())) in
+    exportCtorNamesGo info typeName names (i + 1) n
+
+export resolveTypeAliasDecl info decl =
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 0, tiIsAlias = 1, tiAliasAst = decl.ty, tiTemplateBox = makeTemplateBox () } in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  let _ = if decl.exportFlag == 1 then addExport info decl.name (exportEntry EkType tinfo decl.name (arrayNew ())) else 0 in
+  0
+
+export resolveRecordDecl info decl =
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 1, tiIsAlias = 0, tiAliasAst = 0, tiTemplateBox = makeTemplateBox () } in
+  let fields = decl.fields in
+  let _ = resolveRecordDeclFields tinfo fields 0 (arrayLength fields) in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  let _ = if decl.exportFlag == 1 then addExport info decl.name (exportEntry EkType tinfo decl.name (arrayNew ())) else 0 in
+  0
+
+export resolveRecordDeclFields tinfo fields i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush tinfo.tiFields (arrayGet fields i).fname in
+    resolveRecordDeclFields tinfo fields (i + 1) n
+
+export declareEffectDecl info decl =
+  let ef = { efName = decl.name, efLabel = decl.name, efParams = decl.params, efOps = arrayNew () } in
+  let ops = decl.ops in
+  let _ = declareEffectOps ef info ops 0 (arrayLength ops) in
+  let _ = mapSet info.miLocalEff decl.name ef in
+  let _ = mapSet (rScopeEff ()) decl.name ef in
+  let _ =
+    if decl.exportFlag == 1 then
+      let _ = addExport info decl.name (exportEntry EkEffect ef "" (arrayNew ())) in
+      exportEffectOps info ef.efOps 0 (arrayLength ef.efOps)
+    else 0
+  in
+  0
+
+export exportEffectOps info ops i n =
+  if i >= n then 0
+  else
+    let op = arrayGet ops i in
+    let _ = addExport info op.opName (exportEntry EkOp op "" (arrayNew ())) in
+    exportEffectOps info ops (i + 1) n
+
+export declareEffectOps ef info ops i n =
+  if i >= n then 0
+  else
+    let od = arrayGet ops i in
+    let _ = if mapHas info.miLocalOp od.oname then rFail ("duplicate effect operation '" ++ od.oname ++ "'") else 0 in
+    let opId = arrayLength gOps in
+    let op = { opId = opId, opName = od.oname, opEffect = declEffectName ef, opKind = od.okind, opArity = od.oarity, opEffectInfo = ef, opSchemeBox = arrayNew () } in
+    let _ = arrayPush gOps op in
+    let _ = mapSet info.miLocalOp od.oname op in
+    let _ = mapSet (rScopeOps ()) od.oname op in
+    let _ = arrayPush ef.efOps op in
+    declareEffectOps ef info ops (i + 1) n
+
+export declEffectName ef = ef.efName
+
+export sigExportMark sigExport name flag =
+  if mapHas sigExport name then
+    if flag == 1 then mapSet sigExport name 1 else 0
+  else mapSet sigExport name flag
+
+export clauseExported sigExport cls name =
+  if mapHas sigExport name && mapGet sigExport name 0 == 1 then 1
+  else anyClauseExported cls 0 (arrayLength cls)
+
+export anyClauseExported cls i n =
+  if i >= n then 0
+  else if (arrayGet cls i).exportFlag == 1 then 1
+  else anyClauseExported cls (i + 1) n
+
+
+export resolveParentConstraint pc =
+  lookupClassInfo pc.cClass
+
+export declareClassDecl info decl =
+  let pname = arrayGet decl.params 0 in
+  let parents = arrayNew () in
+  let pcs = decl.parentConstraints in
+  let _ = resolveParentConstraintList pcs parents 0 (arrayLength pcs) in
+  let cl = { clName = decl.name, clParam = pname, clModule = rName (), clMethods = arrayNew (), clParents = parents } in
+  let _ = declareClassMethods cl info decl.methods 0 (arrayLength decl.methods) decl.exportFlag in
+  let _ = mapSet gClasses decl.name cl in
+  0
+
+export resolveParentConstraintList pcs out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolveParentConstraint (arrayGet pcs i)) in
+    resolveParentConstraintList pcs out (i + 1) n
+
+export declareClassMethods cl info methods i n exportFlag =
+  if i >= n then 0
+  else
+    let md = arrayGet methods i in
+    let m = { meName = md.mName, meClass = cl, meTypeAst = md.mType, meArity = md.mArity, meSchemeBox = arrayNew (), meClassParamVar = 0 - 1 } in
+    let varmap = mapNew () in
+    let cp = tyFreshVar () in
+    let _ = mapSet varmap cl.clParam cp in
+    let ty = resolveTyAst md.mType varmap in
+    let sc = tyGeneralize ty in
+    let m2 = { m | meClassParamVar = cp } in
+    let _ = schemeBoxSet m2.meSchemeBox sc in
+    let wrapper = wrapMethod m2 in
+    let _ = arrayPush cl.clMethods m2 in
+    let _ = mapSet (rScopeV ()) md.mName wrapper in
+    let _ = if exportFlag == 1 then addExport info md.mName (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
+    declareClassMethods cl info methods (i + 1) n exportFlag
+
+export declareLocalClasses info decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ = if d.k == DClass then declareClassDecl info d else 0 in
+    declareLocalClasses info decls (i + 1) n
+
+export instanceMethodMatch im name =
+  if im == name then 1
+  else if name == "eq" && im == "==" then 1
+  else if name == "==" && im == "eq" then 1
+  else if name == "/=" && im == "!=" then 1
+  else if name == "!=" && im == "/=" then 1
+  else 0
+
+export filterInstanceClauses entries name i n out =
+  if i >= n then 0
+  else
+    let e = arrayGet entries i in
+    let match = instanceMethodMatch e.imName name in
+    let _ = if match == 1 then arrayPush out { pats = e.imPats, body = e.imBody } else 0 in
+    filterInstanceClauses entries name (i + 1) n out
+
+export createInstanceMethod info cl inst headTy method entries =
+  let clauses = arrayNew () in
+  let _ = filterInstanceClauses entries method.meName 0 (arrayLength entries) clauses in
+  let _ = if arrayLength clauses == 0 then
+    rFail ("instance for class '" ++ cl.clName ++ "' is missing method '" ++ method.meName ++ "'")
+  else 0 in
+  let arity = arrayLength (arrayGet clauses 0).pats in
+  let _ = if arity != method.meArity then
+    rFail ("instance method '" ++ method.meName ++ "' has arity " ++ strFromInt arity ++ ", expected " ++ strFromInt method.meArity)
+  else 0 in
+  let _ = checkInstanceClauseArity clauses method.meName arity 0 (arrayLength clauses) in
+  let fi0 = makeFuncInfo ("$inst_" ++ cl.clName ++ "_" ++ sanitizeC (typeKeyOf headTy) ++ "_" ++ method.meName) (rName ()) arity (freshFnId ()) in
+  let fi = { fi0 | fiCheck = 1 } in
+  let varmap = mapNew () in
+  let _ = mapSet varmap cl.clParam headTy in
+  let ty = resolveTyAst method.meTypeAst varmap in
+  let sc = tyGeneralize ty in
+  let _ = schemeBoxSet fi.fiSchemeBox sc in
+  let wrapper = wrapFunc fi in
+  let _ = mapSet inst.inMethods method.meName wrapper in
+  let _ = arrayPush gFuncs fi in
+  let _ = mapSet info.miLocalVal fi.fiName wrapper in
+  let _ = resolveFuncClauses fi clauses 0 (arrayLength clauses) in
+  0
+
+export checkInstanceClauseArity clauses name arity i n =
+  if i >= n then 0
+  else
+    let c = arrayGet clauses i in
+    let _ = if arrayLength c.pats != arity then rFail ("clauses of instance method '" ++ name ++ "' have different arity") else 0 in
+    checkInstanceClauseArity clauses name arity (i + 1) n
+
+export createInstanceMethods info cl inst headTy entries i n =
+  if i >= n then 0
+  else
+    let _ = createInstanceMethod info cl inst headTy (arrayGet cl.clMethods i) entries in
+    createInstanceMethods info cl inst headTy entries (i + 1) n
+
+export createInstanceFromEntries info cl headTy entries =
+  let key = cl.clName ++ "|" ++ typeKeyOf headTy in
+  let _ = if charInString key 63 == 1 then rFail ("instance head for class '" ++ cl.clName ++ "' must be a concrete type, got " ++ typeKeyOf headTy) else 0 in
+  let _ = if mapHas gInstances key then rFail ("duplicate instance for class '" ++ cl.clName ++ "' and type '" ++ typeKeyOf headTy ++ "'") else 0 in
+  let inst = { inClass = cl, inKey = key, inMethods = mapNew (), inHeadTy = headTy } in
+  let _ = createInstanceMethods info cl inst headTy entries 0 (arrayLength cl.clMethods) in
+  mapSet gInstances key inst
+
+export createInstanceDecl info decl =
+  let cl = lookupClassInfo decl.clsName in
+  let headTy = resolveTyAst decl.instType (mapNew ()) in
+  createInstanceFromEntries info cl headTy decl.methods
+
+export createDerivingList info decl headTy derivings i n =
+  if i >= n then 0
+  else
+    let cname = arrayGet derivings i in
+    let cl = lookupClassInfo cname in
+    let entries = arrayNew () in
+    let px = { k = PVar, name = "x" } in
+    let py = { k = PVar, name = "y" } in
+    let _ =
+      if cname == "Eq" then
+        let body = { k = EBinOp, op = "==", lhs = { k = EVar, name = "x" }, rhs = { k = EVar, name = "y" } } in
+        let neqbody = { k = EBinOp, op = "!=", lhs = { k = EVar, name = "x" }, rhs = { k = EVar, name = "y" } } in
+        let _ = arrayPush entries { imName = "eq", imPats = arrayOf2 px py, imBody = body, imLine = decl.line } in
+        arrayPush entries { imName = "/=", imPats = arrayOf2 px py, imBody = neqbody, imLine = decl.line }
+      else if cname == "Show" then
+        let body = { k = EApp, fn = { k = EVar, name = "showValue" }, args = arrayOf1 { k = EVar, name = "x" } } in
+        arrayPush entries { imName = "show", imPats = arrayOf1 px, imBody = body, imLine = decl.line }
+      else rFail ("deriving '" ++ cname ++ "' is not supported")
+    in
+    let _ = createInstanceFromEntries info cl headTy entries in
+    createDerivingList info decl headTy derivings (i + 1) n
+
+export createDerivingInstances info decl =
+  if arrayLength decl.derivings == 0 then 0
+  else
+    let headTy = resolveTyAst { k = StName, name = decl.name } (mapNew ()) in
+    createDerivingList info decl headTy decl.derivings 0 (arrayLength decl.derivings)
+
+export createAllInstances info decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == DInstance then createInstanceDecl info d
+      else if d.k == DData then createDerivingInstances info d
+      else 0
+    in
+    createAllInstances info decls (i + 1) n
+
+export resolveModule ast =
+  let _ = setRModule ast.mName ast.mPath in
+  let info = makeModuleInfo ast.mName ast.mPath in
+  let autoPrelude = arrayNew () in
+  let _ = arrayPush autoPrelude 0 in
+  let _ =
+    if ast.mName != "Prelude" then
+      let pinfo = mapGet gModulesInfo "Prelude" 0 in
+      let _ = bindAllExports pinfo in
+      let _ = mapSet (rQuals ()) "Prelude" pinfo in
+      arraySet autoPrelude 0 1
+    else 0
+  in
+  let decls = ast.mDecls in
+  let _ = processImports ast decls 0 (arrayLength decls) info (arrayGet autoPrelude 0) in
+  let clausesMap = mapNew () in
+  let clauseNames = arrayNew () in
+  let sigExport = mapNew () in
+  let _ = collectLocalDecls decls 0 (arrayLength decls) info clausesMap clauseNames sigExport in
+  let _ = finishLocalTypeDecls info decls in
+  let _ = declareLocalClasses info decls 0 (arrayLength decls) in
+  let localRaw = mapNew () in
+  let localRawNames = arrayNew () in
+  let sigs = mapNew () in
+  let _ = collectModuleSigs decls 0 (arrayLength decls) sigs in
+  let _ = createLocalValues info clauseNames clausesMap sigExport sigs localRaw localRawNames in
+  let _ = createAllInstances info decls 0 (arrayLength decls) in
+  let _ = resolveLocalBodies localRawNames localRaw in
+  let _ = typeCheckModule ast info in
+  let _ = mapSet gModulesInfo ast.mName info in
+  arrayPush gModules ast
+
+export processImports ast decls i n info autoPrelude =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ = if d.k == DImport then handleOneImport ast d info autoPrelude else 0 in
+    processImports ast decls (i + 1) n info autoPrelude
+
+export handleOneImport ast d info autoPrelude =
+  if d.module == "Prelude" && autoPrelude == 1 then
+    let pinfo = mapGet gModulesInfo "Prelude" 0 in
+    let _ = if d.alias != "" then mapSet (rQuals ()) d.alias pinfo else 0 in
+    let _ = mapSet (rQuals ()) "Prelude" pinfo in
+    let _ = if d.exportFlag == 1 then
+      let entries = selectEntries pinfo d.hasItems d.items in
+      addExportEntries info entries
+    else 0 in
+    0
+  else
+    let minfo =
+      if mapHas gModulesInfo d.module then mapGet gModulesInfo d.module 0
+      else rFail ("module '" ++ d.module ++ "' was not loaded")
+    in
+    let entries = selectEntries minfo d.hasItems d.items in
+    let _ =
+      if d.exportFlag == 1 && d.exportModule == 1 && d.alias != "" then
+        mapSet info.miExpMods d.alias minfo
+      else if d.exportFlag == 1 then addExportEntries info entries
+      else 0
+    in
+    let _ = if d.qualifiedOnly == 0 then bindEntries entries else 0 in
+    let _ = if d.alias != "" then mapSet (rQuals ()) d.alias minfo else 0 in
+    let _ = mapSet (rQuals ()) d.module minfo in
+    let last = lastDottedSegment d.module in
+    let _ = if mapHas (rQuals ()) last then 0 else mapSet (rQuals ()) last minfo in
+    let _ = bindSubmoduleQuals minfo in
+    0
+
+export bindSubmoduleQuals minfo =
+  let keys = mapKeys minfo.miExpMods in
+  let _ = bindSubmoduleQualsGo keys 0 (arrayLength keys) minfo in
+  0
+
+export bindSubmoduleQualsGo keys i n minfo =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet (rQuals ()) k (mapGet minfo.miExpMods k 0) in
+    bindSubmoduleQualsGo keys (i + 1) n minfo
+
+export collectLocalDecls decls i n info clausesMap clauseNames sigExport =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == DData then resolveDataDecl info d
+      else if d.k == DRecord then resolveRecordDecl info d
+      else if d.k == DTypeAlias then resolveTypeAliasDecl info d
+      else if d.k == DEffect then declareEffectDecl info d
+      else if d.k == DSig then sigExportMark sigExport d.name d.exportFlag
+      else if d.k == DClause then pushClauseDecl clausesMap clauseNames d
+      else 0
+    in
+    collectLocalDecls decls (i + 1) n info clausesMap clauseNames sigExport
+
+export isUnitFnSig ast =
+  if ast.k == StQual then isUnitFnSig ast.body
+  else if ast.k != StArrow then 0
+  else if ast.implicit == 1 then 0
+  else if ast.arg.k == StUnit then 1
+  else if ast.arg.k == StName && ast.arg.name == "Unit" then 1
+  else 0
+
+export clausesAsUnit cls =
+  let out = arrayNew () in
+  let _ = clausesAsUnitGo cls out 0 (arrayLength cls) in
+  out
+
+export clausesAsUnitGo cls out i n =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let pats = arrayNew () in
+    let _ = arrayPush pats { k = PUnit } in
+    let _ = arrayPush out { c | pats = pats } in
+    clausesAsUnitGo cls out (i + 1) n
+
+export createLocalValues info clauseNames clausesMap sigExport sigs localRaw localRawNames =
+  let _ = createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames 0 (arrayLength clauseNames) in
+  0
+
+export createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames i n =
+  if i >= n then 0
+  else
+    let name = arrayGet clauseNames i in
+    let cls = mapGet clausesMap name 0 in
+    let first = arrayGet cls 0 in
+    let arity = arrayLength first.pats in
+    let _ = checkClauseArity name cls 0 (arrayLength cls) arity in
+    let exported = clauseExported sigExport cls name in
+    let _ =
+      if arity == 0 then
+        let _ = if arrayLength cls > 1 then rFail ("value '" ++ name ++ "' has multiple defining clauses") else 0 in
+        let vi = makeValInfo name (rName ()) (freshValId ()) in
+        let wrapper = wrapVal vi in
+        let _ = mapSet info.miLocalVal name wrapper in
+        let _ = mapSet (rScopeV ()) name wrapper in
+        let _ = arrayPush gVals vi in
+        let _ = mapSet localRaw name { lrKind = 0, lrEnt = vi, lrClauses = cls } in
+        let _ = arrayPush localRawNames name in
+        let _ = if exported == 1 then addExport info name (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
+        0
+      else
+        let fi = makeFuncInfo name (rName ()) arity (freshFnId ()) in
+        let wrapper = wrapFunc fi in
+        let _ = mapSet info.miLocalVal name wrapper in
+        let _ = mapSet (rScopeV ()) name wrapper in
+        let _ = arrayPush gFuncs fi in
+        let _ = mapSet localRaw name { lrKind = 1, lrEnt = fi, lrClauses = cls } in
+        let _ = arrayPush localRawNames name in
+        let _ = if exported == 1 then addExport info name (exportEntry EkValue wrapper "" (arrayNew ())) else 0 in
+        0
+    in
+    createLocalValuesGo info clauseNames clausesMap sigExport sigs localRaw localRawNames (i + 1) n
+
+export checkClauseArity name cls i n arity =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let _ = if arrayLength c.pats != arity then rFail ("clauses of '" ++ name ++ "' have different arity") else 0 in
+    checkClauseArity name cls (i + 1) n arity
+
+export resolveLocalBodies localRawNames localRaw =
+  let _ = resolveLocalBodiesGo localRawNames localRaw 0 (arrayLength localRawNames) in
+  0
+
+export resolveLocalBodiesGo localRawNames localRaw i n =
+  if i >= n then 0
+  else
+    let name = arrayGet localRawNames i in
+    let raw = mapGet localRaw name 0 in
+    let _ =
+      if raw.lrKind == 0 then
+        let vi = raw.lrEnt in
+        let cls = raw.lrClauses in
+        let expr = resolveExpr (arrayGet cls 0).body (mapNew ()) in
+        arraySet vi.viExprBox 0 expr
+      else
+        resolveFuncClauses raw.lrEnt raw.lrClauses 0 (arrayLength raw.lrClauses)
+    in
+    resolveLocalBodiesGo localRawNames localRaw (i + 1) n
+
+export resolveFuncClauses fi cls i n =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let scope = mapNew () in
+    let seen = mapNew () in
+    let rpats = arrayNew () in
+    let _ = resolvePatList c.pats 0 (arrayLength c.pats) scope seen rpats in
+    let body = resolveExpr c.body scope in
+    let _ = arrayPush fi.fiClauses { rcPats = rpats, rcBody = body } in
+    resolveFuncClauses fi cls (i + 1) n
+

@@ -1,0 +1,137 @@
+import Compiler.Base.Util
+import Compiler.Core.Schemes
+import Compiler.Core.Types
+-- ---------------- builtin schemes ----------------
+
+export arrayTyOf a = tyConId "Array" (arrayOf1 a)
+export mapTyOf k v = tyConId "Map" (arrayOf2 k v)
+
+export tyArrowChain args ret i =
+  if i >= arrayLength args then ret
+  else tyMakeFun (arrayGet args i) (tyArrowChain args ret (i + 1))
+
+export tyArrowChainEff args ret row i =
+  let n = arrayLength args in
+  if i >= n then ret
+  else if i == n - 1 then tyMakeFunEff (arrayGet args i) row ret
+  else tyMakeFun (arrayGet args i) (tyArrowChainEff args ret row (i + 1))
+
+export mkScheme args ret =
+  tyGeneralize (tyArrowChain args ret 0)
+
+export mkEffScheme args ret label =
+  let lm = mapNew () in
+  let _ = mapSet lm label 1 in
+  let row = tyRowId lm (arrayNew ()) in
+  tyGeneralize (tyArrowChainEff args ret row 0)
+
+export builtinScheme info =
+  let name = info.biName in
+  if mapHas gBuiltinSchemes name then mapGet gBuiltinSchemes name 0
+  else
+    let sc = buildBuiltinScheme name info.biArity in
+    let _ = mapSet gBuiltinSchemes name sc in
+    sc
+
+export buildBuiltinScheme name arity =
+  if name == "strLength" then mkScheme (arrayOf1 (primString ())) (primInt ())
+  else if name == "strAt" then mkScheme (arrayOf2 (primString ()) (primInt ())) (primInt ())
+  else if name == "strSubstring" then mkScheme (arrayOf3 (primInt ()) (primInt ()) (primString ())) (primString ())
+  else if name == "strFromInt" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "strToInt" then mkScheme (arrayOf1 (primString ())) (primInt ())
+  else if name == "strFromCode" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "strConcat" then mkScheme (arrayOf2 (primString ()) (primString ())) (primString ())
+  else if name == "strConcatArray" then mkScheme (arrayOf1 (primArray ())) (primString ())
+  else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
+  else if name == "showValue" then mkScheme (arrayOf1 (tyFreshVar ())) (primString ())
+  else if name == "__vn_panic" then mkScheme (arrayOf1 (primString ())) (tyFreshVar ())
+  else if name == "charToInt" then mkScheme (arrayOf1 (primChar ())) (primInt ())
+  else if name == "intToChar" then mkScheme (arrayOf1 (primInt ())) (primChar ())
+  else if name == "charToString" then mkScheme (arrayOf1 (primChar ())) (primString ())
+  else if name == "intToFloat" then mkScheme (arrayOf1 (primInt ())) (primFloat ())
+  else if name == "floatToInt" then mkScheme (arrayOf1 (primFloat ())) (primInt ())
+  else if name == "strFromFloat" then mkScheme (arrayOf1 (primFloat ())) (primString ())
+  else if name == "strToFloat" then mkScheme (arrayOf1 (primString ())) (primFloat ())
+  else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkEffScheme (arrayOf1 (primString ())) (primUnit ()) "io"
+  else if name == "readFile" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
+  else if name == "writeFile" then mkEffScheme (arrayOf2 (primString ()) (primString ())) (primUnit ()) "io"
+  else if name == "fileExists" then mkEffScheme (arrayOf1 (primString ())) (primBool ()) "io"
+  else if name == "system" then mkEffScheme (arrayOf1 (primString ())) (primInt ()) "io"
+  else if name == "exit" then mkEffScheme (arrayOf1 (primInt ())) (primUnit ()) "io"
+  else if name == "argCount" then mkEffScheme (arrayOf1 (primUnit ())) (primInt ()) "io"
+  else if name == "argAt" then mkEffScheme (arrayOf1 (primInt ())) (primString ()) "io"
+  else if name == "natFromInt" then mkScheme (arrayOf1 (primInt ())) (primAny ())
+  else if name == "now" then mkEffScheme (arrayOf1 (primUnit ())) (primInt ()) "io"
+  else if name == "getEnv" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
+  else if name == "removeFile" then mkEffScheme (arrayOf1 (primString ())) (primInt ()) "io"
+  else if name == "bitAnd" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitOr" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitXor" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitNot" then mkScheme (arrayOf1 (primInt ())) (primInt ())
+  else if name == "bitShl" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "bitShr" then mkScheme (arrayOf2 (primInt ()) (primInt ())) (primInt ())
+  else if name == "natToInt" then mkScheme (arrayOf1 (primAny ())) (primInt ())
+  else if name == "natAdd" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "natSub" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "natMul" then mkScheme (arrayOf2 (primAny ()) (primAny ())) (primAny ())
+  else if name == "sqrt" then mkScheme (arrayOf1 (primAny ())) (primAny ())
+  else if name == "abs" then mkScheme (arrayOf1 (primAny ())) (primAny ())
+  else if name == "floatToIntTrunc" then mkScheme (arrayOf1 (primFloat ())) (primInt ())
+  else if name == "recReplaceValue" then mkScheme (arrayOf3 (primAny ()) (primAny ()) (primAny ())) (primAny ())
+  else if name == "arrayNew" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf1 (primUnit ())) (arrayTyOf a)
+  else if name == "arrayPush" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf2 (arrayTyOf a) a) (primUnit ())
+  else if name == "arrayGet" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf2 (arrayTyOf a) (primInt ())) a
+  else if name == "arraySet" || name == "arraySetRaw" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf3 (arrayTyOf a) (primInt ()) a) (primUnit ())
+  else if name == "arrayClear" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf1 (arrayTyOf a)) (primUnit ())
+  else if name == "arrayLength" then
+    let a = tyFreshVar () in
+    mkScheme (arrayOf1 (arrayTyOf a)) (primInt ())
+  else if name == "mapNew" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf1 (primUnit ())) (mapTyOf (primString ()) v)
+  else if name == "mapSet" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf3 (mapTyOf (primString ()) v) (primString ()) v) (primUnit ())
+  else if name == "mapGet" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf3 (mapTyOf (primString ()) v) (primString ()) v) v
+  else if name == "mapHas" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf2 (mapTyOf (primString ()) v) (primString ())) (primBool ())
+  else if name == "mapRemove" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf2 (mapTyOf (primString ()) v) (primString ())) (primUnit ())
+  else if name == "mapKeys" then
+    let v = tyFreshVar () in
+    mkScheme (arrayOf1 (mapTyOf (primString ()) v)) (arrayTyOf (primString ()))
+  else if name == "firstOf" then
+    let a = tyFreshVar () in
+    let b = tyFreshVar () in
+    mkScheme (arrayOf1 (tyTupleId (arrayOf2 a b))) a
+  else if name == "secondOf" then
+    let a = tyFreshVar () in
+    let b = tyFreshVar () in
+    mkScheme (arrayOf1 (tyTupleId (arrayOf2 a b))) b
+  else buildFallbackBuiltinScheme arity
+
+export buildFallbackBuiltinScheme arity =
+  let args = arrayNew () in
+  let _ = buildFallbackArgs args 0 arity in
+  mkScheme args (primAny ())
+
+export buildFallbackArgs args i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush args (primAny ()) in
+    buildFallbackArgs args (i + 1) n
+

@@ -1,0 +1,31 @@
+-- ---------------- coarse C unit split config ----------------
+
+-- gSplitCfg slots: 0 splitN, 1 headerBuf, 2 unitBufs, 3 collectGroup
+export makeSplitCfg () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a 0 in
+  a
+
+export gSplitCfg = makeSplitCfg ()
+export splitN () = arrayGet gSplitCfg 0
+export setSplitN n = arraySet gSplitCfg 0 n
+export splitHeaderBuf () = arrayGet gSplitCfg 1
+export splitUnitBufs () = arrayGet gSplitCfg 2
+export setSplitBuffers h us =
+  let _ = arraySet gSplitCfg 1 h in
+  arraySet gSplitCfg 2 us
+export collectGroup () = arrayGet gSplitCfg 3
+export setCollectGroup g = arraySet gSplitCfg 3 g
+
+export gSplitFnGroups = arrayNew ()
+export gSplitValGroups = arrayNew ()
+
+export splitMax1 n = if n < 1 then 1 else n
+export splitClampGroup g n = if g < 0 then 0 else if g >= n then n - 1 else g
+export splitFlagGet arr id = if id < arrayLength arr then arrayGet arr id else 0
+export splitFnGroup fi = splitFlagGet gSplitFnGroups fi.fiId
+export splitValGroup vi = splitFlagGet gSplitValGroups vi.viId
+

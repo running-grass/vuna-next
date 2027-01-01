@@ -1,0 +1,9 @@
+bad : () -> Array Int
+bad () =
+  let a = arrayNew () in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a "oops" in
+  a
+
+main : () ->{io} ()
+main () = println "x"

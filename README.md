@@ -5,7 +5,7 @@
 目标：参考 vuna 当前前端语法，实现 **Koka 式效应系统 + Idris2 式依赖类型 / QTT**，
 最终自举，使用原生 native 后端，无 tracing GC。
 
-当前状态：**B6 进行中（1–8 语法补齐已完成，编译器 typed 核心与锚点持续更新）**。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），
+当前状态：**B6 进行中（1–8 语法补齐已完成，编译器 typed 核心与锚点持续更新）**。编译器源码在 `packages/compiler/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写，源码位于 `packages/compiler/` 包的四层 `Base/Surface/Core/Codegen` 中），
 实现 ADT / 记录 / 泛型、Koka 式效应行/handler/一次性续延、B4 多重量/依赖 Pi/归纳族/
 终止检查、B5 无 tracing GC 的引用计数与作用域 drop；B6 加入嵌套块注释、三引号多行
 字符串、带 `'` 标识符、Prelude 的 `Nat`/`Fin`/`Vec` 依赖类型标准库与跨列索引覆盖检查，
@@ -29,7 +29,7 @@ Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampol
 耗时/RSS 基本不变）。第十五阶段在编译器内实现类型类约束解析、运算符与整数字面量
 重载、高阶 kind（HKT）类型应用以及**按调用点具体类型特化的单态化（monomorphization）**：
 Prelude 补齐 `Eq`/`Ord`/`Num`/`FromInt`/`Show`/`Functor`/`Applicative`/`Monad`
-及 `Int`/`Maybe`/`List` 实例；vuna bench 对 golden 达到 **93/93**，测试 **62/62**。
+及 `Int`/`Maybe`/`List` 实例；vuna bench 对 golden 达到 **93/93**，测试 **71/71**。
 随后第十六阶段进入 Vuna Next 0.2 正式化：加入 `$` 低优先级右结合应用、`do` 块脱糖、
 `export module ... as` 命名空间重导出，并修复单态化对单态定义中类方法/`>>=` 的重写触发。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
@@ -54,17 +54,23 @@ python3 tests/run.py                 # 自动构建 seed 并跑测试（预编�
 ## 目录
 
 ```text
-bootstrap/          自举编译器源码（Bootstrap vuna 子集）
-  apps/Main.vuna    编译器入口（加载/解析/类型检查/代码生成/CLI）
-  apps/Compiler/    Ast / Util / State / Lexer / Parser 模块
-runtime/            最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
-prelude/            隐式导入的 Prelude
-lib/                短期 Base 兼容层（vuna lib 模块名）
-examples/           示例
-tests/              测试用例与测试运行器
-seed/c/             自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
-scripts/            构建 / 更新 seed 与自举检查脚本
-docs/               设计与规范文档
+packages/compiler/            自举编译器包（单包，内部四层）
+  vuna.toml                   [package] name = "compiler"
+  apps/Main.vuna              编译器入口 / CLI（Apps.Main）
+  lib/Compiler/Base/          Util / Ids（通用工具、诊断、ID 计数）
+  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader
+  lib/Compiler/Core/          core IR、类型/效应/QTT、Resolve、Infer、ModuleCheck /
+                              ModuleResolve、Program、Specialize 等
+  lib/Compiler/Codegen/       Common / Split / Dce / FreeVars / Lambdas / Emit / Program
+runtime/                      最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
+prelude/                      隐式导入的 Prelude
+lib/                          短期 Base 兼容层（vuna lib 模块名）
+examples/                     示例
+tests/                        测试用例与测试运行器
+packages/compiler/tests/     包内测试预留目录
+seed/c/                       自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
+scripts/                      构建 / 更新 seed / 自举检查 / 分层检查脚本
+docs/                         设计与规范文档（见 docs/architecture.md）
 ```
 
 ## 路线
