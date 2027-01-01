@@ -76,7 +76,7 @@ vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hk
 - 编译器源码切分后生成 C 的固定点保持一致；`update-seed.sh` 已支持两阶段引导以
   适应 codegen 输出变化。
 
-#### 第十四阶段（实验）：生成 C 粗粒度切分并行编译（`--split N`）
+#### 第十四阶段：生成 C 粗粒度切分并行编译（项目默认 `--split 8`）
 
 实现 `--split N` 后，在同一台机器上对比单文件、2/4/8 组（编译器源码自身；单次测量
 脚本通过 `fork/exec + wait4` 计时；`TMPDIR` 指向磁盘缓存目录）。生成阶段
@@ -130,7 +130,12 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
   与单文件编译版本基本一致（差异在噪声内）；跨 TU 内联损失在当前粗粒度连续分组下
   不明显。
 - 当前 `link` 步骤包含编译 `runtime/vn_rt.c`，约 0.5 s 成为 4/8 组时的固定下限；
-  后续可把 runtime 也预编译/并行化，并保留单文件 `emit-c` 作为兼容模式。
+  后续可把 runtime 也预编译/并行化，并保留 `--split 0` 单文件模式作为兼容/调试路径。
+- 项目默认已切换为 **8 组**（`--split 8`）：默认 `emit-c -o <dir>` 输出 8 个 C 单元 +
+  公共 header，默认 `build` 并行编译 8 组；最终 seed 实测默认 `build` 为
+  **2.85–2.89 s**（`wait4` RSS 约 108,860 KiB），默认 `emit-c` 为 **0.542–0.544 s**
+  / RSS 约 32.6 MiB。`seed/c/vuna-seed.c` 与 `update-seed.sh` 的单文件固定点检查
+  显式使用 `--split 0`。
 
 观察：
 

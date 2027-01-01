@@ -511,12 +511,12 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - `scripts/update-seed.sh` 改为两阶段引导：先由当前 seed 编译当前源码得到 stage
     编译器，再由 stage 生成 seed1 C 并检查 seed2 固定点，使代码生成行为变更也能
     正确更新提交的 seed。
-- **生成 C 的粗粒度切分（实验，第十四阶段）**：
-  - `--split N`（`N >= 1`）启用生成 C 的粗粒度多编译单元模式；默认 `0` 保持原有单文件
-    输出不变；
-  - `emit-c <entry> --split N -o <dir>` 输出公共 `vn_split.h` 与 `vn_0.c` …
-    `vn_{N-1}.c`；`build <entry> --split N -o <out>` 在 `<out>.gen/` 生成这些文件，
-    后台并行调用 `cc -O2 -c` 后链接 `runtime/vn_rt.c`；
+- **生成 C 的粗粒度切分（第十四阶段，默认 8 组）**：
+  - 项目默认 `split = 8`；`--split N`（`N >= 1`）启用粗粒度多编译单元模式，
+    `--split 0` 回到单文件输出；`emit-c` 不带 `-o` 时仍打印单文件 C 到 stdout；
+  - `emit-c <entry> -o <dir>`（默认 8 组）输出公共 `vn_split.h` 与 `vn_0.c` …
+    `vn_7.c`；`build <entry> -o <out>` 在 `<out>.gen/` 生成这些文件，后台并行调用
+    `cc -O2 -c` 后链接 `runtime/vn_rt.c`；`--split N` 可调整组数；
   - 分组方式：对所有可达顶层函数/值按解析顺序做数量均衡的连续分组，lambda 继承所属
     顶层函数/值所在组；构造子全局/函数、`vn_init` 与 `main` 放入 group 0；公共头文件
     提供 `extern` 构造子全局、`static inline vn_bool` 与全部非 `static` 函数原型；
@@ -633,8 +633,9 @@ python3 tests/run.py         # 默认自动构建 seed 并跑测试
 python3 tests/run.py --compiler seed/bin/vuna-seed
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
-./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.c
-./seed/bin/vuna-seed emit-c examples/hello.vuna -o /tmp/hello.c
+./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.gen
+./seed/bin/vuna-seed emit-c examples/hello.vuna -o /tmp/hello.gen
+./seed/bin/vuna-seed emit-c examples/hello.vuna --split 0 -o /tmp/hello.c
 ```
 
 自举编译器 CLI（`bootstrap/apps/Main.vuna` 编译出来的 binary，默认构建到
@@ -643,9 +644,11 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 与 `emit-c <entry> [-o path] [--root dir] [--prelude path]`；从仓库根目录运行，
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
 `build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`。
-`--split N` 可启用粗粒度多编译单元输出：`emit-c` 将 `-o` 视为输出目录（生成
+默认 `--split 8` 启用粗粒度多编译单元输出：`emit-c` 将 `-o` 视为输出目录（生成
 `vn_split.h` + `vn_0.c..vn_{N-1}.c`），`build` 写入 `<out>.gen/`（若给 `--emit-c`
-则用其作为目录）并并行编译各单元。
+则用其作为目录）并并行编译各单元；`--split 0` 输出单文件 C。`emit-c` 省略 `-o`
+时仍向 stdout 打印单文件 C；`seed/c/vuna-seed.c` 自举锚点固定使用 `--split 0`
+生成单文件 C。
 
 ## B4 已知边界
 
@@ -670,4 +673,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段（实验）：生成 C 按少量粗粒度组切分并行编译（`--split N`），编译编译器 wall 11.5 s → 4.07 s。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |

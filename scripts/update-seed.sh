@@ -13,15 +13,15 @@ cd "$ROOT"
 SEED="$ROOT/seed/bin/vuna-seed"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/vn0-seed-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
-"$SEED" emit-c bootstrap/apps/Main.vuna -o "$TMP/stage.c" \
+"$SEED" emit-c bootstrap/apps/Main.vuna --split 0 -o "$TMP/stage.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 cc -O2 -std=gnu11 -w -I runtime \
   "$TMP/stage.c" runtime/vn_rt.c -o "$TMP/stage" -lm
-"$TMP/stage" emit-c bootstrap/apps/Main.vuna -o "$TMP/seed1.c" \
+"$TMP/stage" emit-c bootstrap/apps/Main.vuna --split 0 -o "$TMP/seed1.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 cc -O2 -std=gnu11 -w -I runtime \
   "$TMP/seed1.c" runtime/vn_rt.c -o "$TMP/seed2" -lm
-"$TMP/seed2" emit-c bootstrap/apps/Main.vuna -o "$TMP/seed2.c" \
+"$TMP/seed2" emit-c bootstrap/apps/Main.vuna --split 0 -o "$TMP/seed2.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 if ! cmp -s "$TMP/seed1.c" "$TMP/seed2.c"; then
   echo "self-host generated C fixed point failed" >&2

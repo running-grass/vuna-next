@@ -6138,17 +6138,17 @@ doEmitC opts entry =
   let root = optGet opts "root" "." in
   let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
   let outPath = optGet opts "emitC" (optGet opts "out" "") in
-  if splitN () > 0 then
-    if outPath == "" then fail "emit-c --split requires -o <dir>" else
-      let _ = compileToSplitDir outPath entry root prelude in
-      0
+  if outPath == "" then
+    let _ = setSplitN 0 in
+    let cSource = compileToC entry root prelude in
+    let _ = print cSource in
+    0
+  else if splitN () > 0 then
+    let _ = compileToSplitDir outPath entry root prelude in
+    0
   else
     let cSource = compileToC entry root prelude in
-    if outPath == "" then
-      let _ = print cSource in
-      0
-    else
-      writeFile outPath cSource
+    writeFile outPath cSource
 
 main () =
   let n = argCount () in
@@ -6160,7 +6160,7 @@ main () =
   let _ = parseCliArgs 1 n opts entryBox in
   let entry = arrayGet entryBox 0 in
   let _ = if entry == "" then fail "missing entry file" else 0 in
-  let splitCount = strToInt (optGet opts "split" "0") in
+  let splitCount = strToInt (optGet opts "split" "8") in
   let _ = if splitCount < 0 then fail "--split requires a non-negative integer" else 0 in
   let _ = setSplitN splitCount in
   if cmd == "build" then doBuild opts entry
