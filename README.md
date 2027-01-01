@@ -5,12 +5,13 @@
 目标：参考 vuna 当前前端语法，实现 **Koka 式效应系统 + Idris2 式依赖类型 / QTT**，
 最终自举，使用原生 native 后端，无 tracing GC。
 
-当前状态：**B3 效应系统已完成**。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna
-子集本身编写），实现带类型签名的 ADT / 记录 / 泛型检查与穷尽匹配检查，以及 Koka 式
-效应行多态、`effect` 声明、`handle` handler 与一次性续延运行时；未标注签名的顶层定义
-保持动态 `Any`（当前编译器源码仍为未标注子集）。自举产物 `seed/c/vuna-seed.c` 提交在
-git（不使用 `bootstrap.lock`）。B0 的 Python stage0 已在自举完成后从仓库删除（如需查看
-请翻 git 历史）。详细规范、语法子集、运行时模型与路线图见
+当前状态：**B4 QTT + 依赖类型已完成**。编译器源码在 `bootstrap/apps/Main.vuna`（用
+Bootstrap vuna 子集本身编写），实现带类型签名的 ADT / 记录 / 泛型检查与穷尽匹配检查、
+Koka 式效应行多态、`effect` 声明、`handle` handler 与一次性续延运行时，以及 B4 的
+多重量/擦除、依赖 Pi、归纳族（索引数据类型）、模式覆盖与结构终止检查；未标注签名的
+顶层定义保持动态 `Any`（当前编译器源码仍为未标注子集）。自举产物 `seed/c/vuna-seed.c`
+提交在 git（不使用 `bootstrap.lock`）。B0 的 Python stage0 已在自举完成后从仓库删除
+（如需查看请翻 git 历史）。详细规范、语法子集、运行时模型与路线图见
 [docs/bootstrap.md](docs/bootstrap.md)。
 
 ## 上手
@@ -47,6 +48,8 @@ docs/               设计与规范文档
   穷尽匹配检查；负例测试在 `tests/errors/`
 - **B3（已完成）**：Koka 式效应系统——效应行多态、`effect` 声明、`handle` handler、
   一次性续延运行时；正负例测试覆盖效应泄漏、handler 缺 op / kind 不匹配、一次性续延
-- **B4（下一步）**：Idris2 式 QTT + 依赖类型
-- **B5**：QTT 线性所有权 + Perceus RC（无 GC）
+- **B4（已完成）**：多重量与擦除（0/1/ω）、依赖 Pi、归纳族（索引数据类型）、
+  依赖模式匹配/覆盖检查、结构终止检查；正负例测试覆盖线性使用、擦除、终止、
+  索引覆盖与依赖类型
+- **B5（下一步）**：QTT 线性所有权 + Perceus RC（无 GC）
 - **B6**：vuna-next 重写编译器、切换锚点、补全前端语法与标准库

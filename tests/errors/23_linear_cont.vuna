@@ -1,0 +1,10 @@
+effect lin
+  linear ctl op : Int -> Int
+
+run : (() ->{lin} Int) -> Int
+run comp = handle (comp ())
+  return x -> x
+  linear ctl op n k -> n
+
+main : () ->{io} ()
+main () = println (strFromInt (run (\u => op 1)))

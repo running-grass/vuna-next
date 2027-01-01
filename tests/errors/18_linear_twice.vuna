@@ -1,0 +1,5 @@
+bad : (1 x : Int) -> Int
+bad x = x + x
+
+main : () ->{io} ()
+main () = println "x"

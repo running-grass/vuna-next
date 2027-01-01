@@ -1,11 +1,11 @@
-# Bootstrap 子集与自举编译器（B1 / B2 / B3）
+# Bootstrap 子集与自举编译器（B1 / B2 / B3 / B4）
 
 本仓库是 vuna-next 的实验仓库：前端语法沿用 vuna 当前写法，最终目标是
 Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无 tracing GC。
 
-**B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统**：
+**B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型**：
 `bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
-模块加载 / 名字解析 / 类型检查（含效应行）/ C 代码生成 / CLI），能编译 Bootstrap
+模块加载 / 名字解析 / 类型/效应/QTT 检查 / C 代码生成 / CLI），能编译 Bootstrap
 子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
 已从仓库删除（git 历史保留），当前唯一编译器实现是 `bootstrap/apps/Main.vuna`。
 
@@ -13,8 +13,8 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 `seed/c/vuna-seed.c`；每轮迭代用当前 seed 编译器把源码重新生成 C 更新
 `seed/c/`，再由 `cc` 编译得到 seed 二进制。自举固定点在**生成的 C** 上
 （seed1 → seed2 生成 C 逐字节一致），验证见脚本 `scripts/check-selfhost.sh`。
-当前 B1/B2/B3 编译器尚未实现完整 QTT、依赖类型、线性效应流静态检查与内存管理；
-这些按路线图（B4–B6）在 vuna-next 里逐步实现。
+当前 B1–B4 编译器尚未实现完整线性所有权/Perceus RC 内存管理与完整前端；这些按
+路线图（B5–B6）在 vuna-next 里逐步实现。
 
 ## 目录
 
@@ -37,7 +37,8 @@ scripts/                  build-seed.sh / update-seed.sh / check-selfhost.sh
  → parser（表面语法 + 类型签名 AST）
  → loader（路径推导模块名，lib/ 与 apps/ 根，import 图）
  → resolve（名字解析 / import 与 export / 模式与构造子检查 / IR）
- → typecheck（B2：ADT / 记录 / 泛型 / 穷尽匹配；B3：效应行 / 声明 / handler）
+ → typecheck（B2：ADT / 记录 / 泛型 / 穷尽匹配；B3：效应行 / 声明 / handler；
+              B4：多重量 / 擦除 / 依赖 Pi / 归纳族 / 终止）
  → codegen（IR → 单份 C 文件；效应操作 / handle → 运行时调用）
  → cc + runtime/vn_rt.c → 原生可执行文件
 ```
@@ -71,7 +72,8 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
 - `record R where`：缩进块逐行字段 `field : Type`。记录值在 B0 是结构化表示。
 - 函数子句：`f pat1 pat2 = expr`，同名多子句按顺序模式匹配，arity 必须一致；
   无参数子句 `x = expr` 是顶层值（惰性 thunk，首次引用求值并缓存）。
-- 类型签名：`name : Type`，与子句分开；B2 检查签名与类型，B3 同时检查效应行。
+- 类型签名：`name : Type`，与子句分开；B2 检查签名与类型，B3 检查效应行，B4 检查
+  多重量、依赖索引与终止/覆盖。
 - `axiom name : Type` 仅作为类型声明占位被解析，不产生运行时实体。
 - `effect name`：缩进块声明效应操作，语法见下文“B3 效应系统”。
 - 不支持：`class` / `instance` / `deriving` / 一等 `handler` 值 / `effect` 参数等
@@ -110,12 +112,12 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
     列表 `[]` / `[p1, p2]` / `p1 :: p2`、记录 `{ x = p, y }`、开记录
     `{ x = p, .. }`、as-pattern `name@pat`、Unit `()`。
   - 同一条子句/分支内重复绑定变量报错；构造子参数个数不匹配报错。
-- 类型语法（B2/B3）：基础类型名、应用 `List a` / `Either a b`、元组 `(a, b)`、
-  记录 `{ x : T }`、`()`、箭头 `A -> B`、隐式箭头 `{a : Type} -> B`、
+- 类型语法（B2–B4）：基础类型名、应用 `List a` / `Vec n a`、元组 `(a, b)`、
+  记录 `{ x : T }`、`()`、箭头 `A -> B`、隐式 binder `{a : Type} -> B`、
   显式 binder `(x : A) -> B`、多重量 binder `(0 x : A) ->` / `(1 x : A) ->`、
-  效应箭头 `A ->{row} B`。隐式 binder 类型被擦除、显式 binder 按 `A -> B` 处理，
-  多重量仍只解析不检查（留给 B4）；效应行类型在 B3 解析并检查（`[…]` 行类型
-  仍为动态占位）。
+  效应箭头 `A ->{row} B`。B4 起隐式 binder 在运行时擦除并保留为推导/索引变量，
+  显式 binder 名可出现在返回类型（依赖 Pi），多重量进入使用检查；`Type 1` 级别
+  解析后忽略（暂不检查宇宙层级）。
 - 注：B1/B2 不支持在括号内使用布局块（例如 `println (case ... of ...)`）；
   把 `case` / 多行 `if` 绑定到 `let` 再使用即可。
 
@@ -233,10 +235,81 @@ runGet comp = handle (comp ())
 - 不支持 effect 参数（声明 header 中的参数暂被忽略）、跨模块 effect 导出/导入、
   一等 `handler` 值、`with`、`do`/`perform`、效应行中的参数化标签（如 `state Int`
   只按标签名处理）以及 `handle` 的 `{ ... }` 花括号语法。
-- `linear ctl` 的线性使用约束与 `final ctl` 更细的静态限制尚未实现；目前只有
-  handler 子句 kind 匹配、效应覆盖与运行时一次性检查。
+- `linear ctl` 续延的“恰好使用一次”使用检查已由 B4 补上（按出现次数统计）；
+  `final ctl` 更细的静态限制仍未实现；handler 子句 kind 匹配、效应覆盖与运行时
+  一次性检查保持。
 - 与 B2 相同：未标注签名的顶层定义不检查类型/效应（当前自举编译器源码仍走该
   gradual 边界）。
+
+## B4 QTT + 依赖类型
+
+B4 在自举编译器类型检查器中加入了依赖 Pi、索引归纳族、多重量/擦除检查及结构终止
+检查（仍是面向 Bootstrap 子集的受限片段）。
+
+### Pi、隐式 binder 与依赖类型
+
+- 显式 Pi binder 可命名：`(n : Nat) -> Vec n a`；binder 名在返回类型中作为第一阶
+  项变量使用。检查函数定义时按子句 fresh 实例化签名，并用模式对应的项（变量 /
+  构造子如 `Zero`、`Succ n`）约束 binder 变量。
+- 隐式 binder `{n : Nat}` / `{a : Type}`：
+  - `Type` / `Row` 类型 binder 作为类型变量；
+  - 其他类型（如 `Nat`）的 binder 作为可统一索引变量，在运行时**擦除**（不占
+    函数/构造子运行期 arity，调用点也不传）。
+- 类型层项语言是**第一阶**的：数据构造子（`Zero`、`Succ n` 等）与变量，通过
+  `tyTermCon` 节点参与统一；不支持类型层普通函数调用/算术（如 `plus n m` 仅能
+  作为未解释构造子或需显式定义数据构造子，尚无定义性归约）。
+- 依赖模式匹配覆盖：`vhead : {n : Nat} -> Vec (Succ n) a -> a` 只写
+  `VCons x xs` 分支即可通过覆盖检查，因为 `VNil` 的索引 `Zero` 与 `Succ n`
+  不相容；`vlen : {n : Nat} -> Vec n a -> Int` 则需要 `VNil` 与 `VCons` 两支。
+  当前不接受“不可能的显式分支”（会按普通类型不匹配报错），没有 `impossible`
+  关键字。
+
+### 归纳族（索引数据类型）
+
+- `data` header 的 kind 决定类型参数数量：
+  ```vuna
+  data Nat(..) : Type where
+    Zero : Nat
+    Succ : Nat -> Nat
+
+  data Vec(..) : Nat -> Type -> Type where
+    VNil  : {a : Type} -> Vec Zero a
+    VCons : {n : Nat} -> {a : Type} -> a -> Vec n a -> Vec (Succ n) a
+  ```
+- 构造子返回类型可写任意索引项（如 `Vec (Succ n) a`）；检查构造子返回类型是声明
+  的类型族且参数个数匹配，构造子 scheme 参与普通表达式/模式统一。
+- 构造子运行期 arity 仍只统计非隐式箭头；隐式索引参数运行期擦除。
+
+### 多重量与擦除
+
+- 显式 binder 多重量语法：`(0 x : A) -> B`（擦除）、`(1 x : A) -> B`（线性）、
+  `(x : A) -> B`（默认 ω 无限制）；内部 `tyFun` 保存多重量与依赖 binder 变量。
+- `0` 擦除：`(0 x : A)` 绑定的模式变量不得出现在运行期表达式里（可用于类型 /
+  依赖位置）；隐式 binder 的运行期擦除已在代码生成中实现。显式 `(0 ...)` 参数
+  目前仍保留运行期 ABI 槽位（静态擦除检查先做，ABI 去槽/布局留给 B5）。
+- `1` 线性：顶层函数线性参数必须是简单变量模式，并在函数体中恰好使用一次
+  （当前按语法出现次数统计；不区分分支路径的按路径线性计数）；0 次/多次报错。
+- `linear ctl` handler 子句的续延参数也检查恰好使用一次（同样按出现次数）。
+- 局部 lambda 的 `(1 x : T)` 语法可解析但不做使用检查；构造子字段多重量暂不检查。
+
+### 结构终止检查
+
+- 带签名的函数若有直接自递归调用，每个递归调用必须至少在一个参数位置传入该位置
+  模式中**严格子模式的变量**（如 `VCons x xs` 的 `xs`），否则报
+  `termination check failed`。
+- 覆盖检查（B2 模式矩阵）结合索引相容性跳过不可能构造子；覆盖/终止检查仅对带
+  签名定义生效（gradual 边界）。
+- 当前未检查互递归/间接递归/高阶递归；这些留待更完整的 totality 检查。
+
+### B4 当前边界
+
+- 类型层不支持通用函数定义性归约（`plus n m` 等）、等式类型/重写、Sigma/依赖记录、
+  依赖 `record` 字段、GADT `impossible` 分支语法、宇宙层级检查；`Type 1` 级别忽略。
+- 线性使用检查是简单出现次数统计，不做分支路径敏感精细核算；显式 `0` 参数运行期
+  仍占槽；构造子字段多重量未检查；lambda 多重量未检查。
+- 终止检查只支持直接结构自递归；互递归、间接递归、高阶递归未验证。
+- 未签名顶层定义仍走动态 `Any`（自举编译器源码目前仍全部未签名），因此编译器
+  自身尚未被 QTT/依赖/终止检查覆盖。
 
 ## 内置原语（builtins）
 
@@ -313,14 +386,15 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
 `build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`。
 
-## B3 已知边界
+## B4 已知边界
 
-- 类型/效应检查是渐进的：只有带类型签名的顶层定义会检查体，未签名顶层定义走动态
-  `Any`；尚未检查多重量；不擦除类型参数（仅构造子隐式 binder 不计 arity）。
+- 类型/效应/QTT 检查是渐进的：只有带类型签名的顶层定义会检查体，未签名顶层定义走
+  动态 `Any`；自举编译器源码仍未补签名。多重量/依赖类型/终止检查仅覆盖受限片段，
+  详见“B4 当前边界”。
 - 效应系统边界见“B3 当前边界”：无 effect 参数、无跨模块 effect 导出/导入、无
-  一等 handler、无花括号 handle 语法；`linear ctl` 线性使用静态检查留给 B4。
-- 不支持 `Region` 运行时语义、依赖模式匹配、依赖记录字段、命名参数构造子等；
-  穷尽检查不含默认不可达/冗余分支警告。
+  一等 handler、无花括号 handle 语法。
+- 不支持 `Region` 运行时语义、依赖记录字段、命名参数构造子、GADT impossible
+  分支语法等；穷尽检查不含默认不可达/冗余分支警告。
 - 布局限制：括号内不支持缩进块；应用不跨行；构造子多参数模式在子句参数表里
   需要括号。
 - 无自定义运算符/中缀反引号；无 `deriving` / class / instance；无命名字段构造子
@@ -333,6 +407,6 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B1（已完成，stage0 已删除） | 用 Bootstrap 子集重写编译器（`bootstrap/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/vuna-seed.c` |
 | B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `tests/errors/` |
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
-| B4（下一步） | Idris2 式 QTT + 依赖类型：多重量、Pi、归纳族、擦除、覆盖/终止检查 |
-| B5 | 无 GC 内存：QTT 线性所有权 + Perceus RC |
+| B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
+| B5（下一步） | 无 GC 内存：QTT 线性所有权 + Perceus RC |
 | B6 | 用 vuna-next 新特性重写编译器源码、切换锚点、补全前端语法与标准库 |
