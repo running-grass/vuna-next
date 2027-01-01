@@ -14,7 +14,8 @@
 第二阶段又加入 backtick 中缀调用与更多 Prelude 的列表/Maybe/Result/Fin/Vec 组合子；
 第三阶段加入 `where` 局部绑定、带下划线/进制前缀的整数字面量，以及更多列表标准库函数；
 第四阶段加入自定义符号运算符与 `infixl`/`infixr`/`infix` fixity 声明；第五阶段加入
-`class` / `instance` / `deriving (Eq, Show)` 与内建 `showValue`。
+`class` / `instance` / `deriving (Eq, Show)` 与内建 `showValue`；第六阶段加入命名字段
+构造子 `C@{...}` 与记录命名构造/模式。
 未标注签名的顶层定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6
 后续）。自举产物
 `seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。

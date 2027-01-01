@@ -38,6 +38,7 @@ data ExprKind where
   EBinOp : ExprKind
   EUnary : ExprKind
   EHandle : ExprKind
+  ENamedCtor : ExprKind
 
 -- Surface type kinds
 data SurfaceTypeKind where
@@ -89,6 +90,7 @@ data PatternKind where
   PRecord : PatternKind
   PAs : PatternKind
   PUnit : PatternKind
+  PNamedCtor : PatternKind
 
 -- Declaration kinds
 data DeclKind where
@@ -970,10 +972,37 @@ parsePatCon () =
     else { k = PVar, name = t.tv }
   else if t.tk == TkIdent then
     let name = parseQualifiedName () in
-    let args = arrayNew () in
-    let _ = parsePatConArgs args in
-    { k = PCon, name = name, args = args }
+    if isSym "@" then parseNamedConPat name
+    else
+      let args = arrayNew () in
+      let _ = parsePatConArgs args in
+      { k = PCon, name = name, args = args }
   else parsePatAtom ()
+
+parseNamedConPat name =
+  let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let openBox = arrayNew () in
+  let _ = arrayPush openBox 0 in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedConPatFields fields openBox in
+      expectSym "}"
+  in
+  { k = PNamedCtor, name = name, fields = fields, open = arrayGet openBox 0 }
+
+parseNamedConPatFields fields openBox =
+  if isSym "}" then 0
+  else if acceptSym ".." == 1 then
+    let _ = arraySet openBox 0 1 in
+    0
+  else
+    let label = expectIdent () in
+    let pat = if acceptSym "=" == 1 then parsePat () else { k = PVar, name = label } in
+    let _ = arrayPush fields { label = label, pat = pat } in
+    if acceptSym "," == 1 then parseNamedConPatFields fields openBox else 0
 
 parsePatConArgs args =
   if patAtomStart () == 1 then
@@ -1014,7 +1043,8 @@ parsePatAtom () =
       else { k = PVar, name = t.tv }
     else
       let name = parseQualifiedName () in
-      { k = PCon, name = name, args = arrayNew () }
+      if isSym "@" then parseNamedConPat name
+      else { k = PCon, name = name, args = arrayNew () }
   else if isSym "(" then
     let _ = padvance () in
     if acceptSym ")" == 1 then { k = PUnit }
@@ -1203,7 +1233,9 @@ pPrimary () =
       perr ("unexpected keyword '" ++ t.tv ++ "'")
     else
       let _ = padvance () in
-      { k = EVar, name = t.tv }
+      if isSym "@" && (ppeek 1).tk == TkSym && (ppeek 1).tv == "{" then
+        parseNamedCtorExpr t.tv
+      else { k = EVar, name = t.tv }
   else if isSym "\\" then parseLambda ()
   else if isSym "(" then
     let _ = padvance () in
@@ -1228,6 +1260,26 @@ pPrimary () =
   else if isSym "{" then parseRecordExpr ()
   else
     perr ("expected expression, got " ++ describeTok t)
+
+parseNamedCtorExpr name =
+  let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedCtorExprFields fields in
+      expectSym "}"
+  in
+  { k = ENamedCtor, name = name, fields = fields }
+
+parseNamedCtorExprFields fields =
+  if isSym "}" then 0
+  else
+    let label = expectIdent () in
+    let val = if acceptSym "=" == 1 then pExprStart () else { k = EVar, name = label } in
+    let _ = arrayPush fields { label = label, val = val } in
+    if acceptSym "," == 1 then parseNamedCtorExprFields fields else 0
 
 pExprTupleRest items =
   let _ = arrayPush items (pExprStart ()) in
@@ -1931,6 +1983,28 @@ parseDataHeader params exportCtorsKind =
   else
     perr ("unexpected token in data header: " ++ describeTok t)
 
+parseCtorFieldDecls fields =
+  if isSym "}" then 0
+  else
+    let line = (pcur ()).tl in
+    let fname = expectIdent () in
+    let _ = expectSym ":" in
+    let fty = parseType () in
+    let _ = arrayPush fields { fname = fname, ftype = fty, fline = line } in
+    if acceptSym "," == 1 then parseCtorFieldDecls fields else 0
+
+collectCtorFieldNames fields i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet fields i).fname in
+    collectCtorFieldNames fields (i + 1) n out
+
+buildCtorArrowType fields i n ret =
+  if i >= n then ret
+  else
+    let f = arrayGet fields i in
+    { k = StArrow, arg = f.ftype, ret = buildCtorArrowType fields (i + 1) n ret, row = emptyEffRowAst (), binder = "", mult = 2, implicit = 0, binderTy = f.ftype }
+
 parseDataCtors ctors =
   if (pcur ()).tk == TkDedent then 0
   else if isKw "deriving" then 0
@@ -1945,10 +2019,26 @@ parseDataCtors ctors =
       let _ = expectSym ")" in
       t.tv
     else expectIdent () in
+    let cfields = arrayNew () in
+    let _ =
+      if isSym "@" then
+        let _ = padvance () in
+        let _ = expectSym "{" in
+        let _ = parseCtorFieldDecls cfields in
+        expectSym "}"
+      else 0
+    in
     let _ = expectSym ":" in
-    let ctype = parseType () in
-    let arity = arrowChainArity ctype in
-    let _ = arrayPush ctors { cname = cname, carity = arity, cline = line, ctype = ctype } in
+    let ctype =
+      if arrayLength cfields > 0 then
+        let ret = parseType () in
+        buildCtorArrowType cfields 0 (arrayLength cfields) ret
+      else parseType ()
+    in
+    let arity = if arrayLength cfields > 0 then arrayLength cfields else arrowChainArity ctype in
+    let cfieldNames = arrayNew () in
+    let _ = collectCtorFieldNames cfields 0 (arrayLength cfields) cfieldNames in
+    let _ = arrayPush ctors { cname = cname, carity = arity, cline = line, ctype = ctype, cfields = cfieldNames } in
     let _ = pskipNewlines () in
     parseDataCtors ctors
 
@@ -2747,6 +2837,20 @@ resolveCtorName name =
     if mapHas (rScopeC ()) name then mapGet (rScopeC ()) name 0
     else rFail ("unknown constructor '" ++ name ++ "'")
 
+hasCtorName name =
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    if m < 2 then 0
+    else
+      let qual = joinSegs segs (m - 1) in
+      let member = arrayGet segs (m - 1) in
+      if mapHas (rQuals ()) qual then
+        let minfo = mapGet (rQuals ()) qual 0 in
+        if mapHas minfo.miExpCtor member then 1 else 0
+      else 0
+  else if mapHas (rScopeC ()) name then 1 else 0
+
 resolveQualifiedCtor segs m k =
   if k < 1 then rFail "unknown module qualifier in constructor"
   else
@@ -2836,7 +2940,86 @@ resolvePat pat scope seen =
       let _ = mapSet scope name vid in
       let inner = resolvePat pat.pat scope seen in
       { k = PAs, id = vid, name = name, pat = inner }
+  else if pat.k == PNamedCtor then resolveNamedCtorPat pat scope seen
   else rFail "unsupported pattern"
+
+checkNamedFieldUnique fields seen i n =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = if mapHas seen f.label then rFail ("duplicate named field '" ++ f.label ++ "'") else 0 in
+    let _ = mapSet seen f.label 1 in
+    checkNamedFieldUnique fields seen (i + 1) n
+
+findNamedFieldIndex fields label i n =
+  if i >= n then 0 - 1
+  else
+    let f = arrayGet fields i in
+    if f.label == label then i else findNamedFieldIndex fields label (i + 1) n
+
+checkFieldsKnown fields expected i n what =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = if arrayHasStr expected f.label == 1 then 0 else rFail (what ++ " has no field '" ++ f.label ++ "'") in
+    checkFieldsKnown fields expected (i + 1) n what
+
+resolveNamedCtorPat pat scope seen =
+  if hasCtorName pat.name == 1 then
+    let ci = resolveCtorName pat.name in
+    let cfields = ci.ciFields in
+    let fields = pat.fields in
+    let _ = if arrayLength cfields == 0 then rFail ("constructor '" ++ ci.ciName ++ "' has no named fields") else 0 in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields cfields 0 (arrayLength fields) ("constructor '" ++ ci.ciName ++ "'") in
+    let _ = if pat.open == 0 && arrayLength fields != arrayLength cfields then
+      rFail ("constructor '" ++ ci.ciName ++ "' named pattern expects " ++ strFromInt (arrayLength cfields) ++ " fields")
+    else 0 in
+    let args = arrayNew () in
+    let _ =
+      if pat.open == 1 then
+        let _ = resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 1 scope seen args in 0
+      else
+        resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 0 scope seen args
+    in
+    { k = PCon, cid = ci.ciId, name = ci.ciName, args = args }
+  else if hasTypeInfoName pat.name == 1 then
+    let tinfo = lookupTypeInfo pat.name in
+    let _ = if tinfo.tiIsRecord != 1 then rFail ("type '" ++ tinfo.tiName ++ "' is not a record or constructor") else 0 in
+    let fields = pat.fields in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields tinfo.tiFields 0 (arrayLength fields) ("record '" ++ tinfo.tiName ++ "'") in
+    let _ = if pat.open == 0 && arrayLength fields != arrayLength tinfo.tiFields then
+      rFail ("record '" ++ tinfo.tiName ++ "' named pattern expects all fields or '..'")
+    else 0 in
+    let rfields = arrayNew () in
+    let _ = resolveNamedRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
+    { k = PRecord, fields = rfields, open = pat.open }
+  else rFail ("unknown constructor or record type '" ++ pat.name ++ "'")
+
+resolveNamedCtorPatArgs cfields fields i n isOpen scope seen args =
+  if i >= n then 0
+  else
+    let label = arrayGet cfields i in
+    let idx = findNamedFieldIndex fields label 0 (arrayLength fields) in
+    let _ =
+      if idx >= 0 then
+        let rf = arrayGet fields idx in
+        arrayPush args (resolvePat rf.pat scope seen)
+      else if isOpen == 1 then
+        arrayPush args { k = PWild }
+      else
+        rFail ("missing named field '" ++ label ++ "'")
+    in
+    resolveNamedCtorPatArgs cfields fields (i + 1) n isOpen scope seen args
+
+resolveNamedRecordPatFields fields i n scope seen out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let rp = resolvePat f.pat scope seen in
+    let _ = arrayPush out { fid = fieldId f.label, label = f.label, pat = rp } in
+    resolveNamedRecordPatFields fields (i + 1) n scope seen out
 
 resolvePatList pats i n scope seen out =
   if i >= n then 0
@@ -2904,7 +3087,56 @@ resolveExpr e scope =
   else if e.k == EUnary then
     let _ = if e.op != "-" then rFail ("unsupported unary operator '" ++ e.op ++ "'") else 0 in
     { k = RUnOp, op = e.op, operand = resolveExpr e.operand scope }
+  else if e.k == ENamedCtor then resolveNamedCtorExpr e scope
   else rFail ("unsupported expression " ++ strFromInt e.k)
+
+resolveNamedCtorExpr e scope =
+  if hasCtorName e.name == 1 then
+    let ci = resolveCtorName e.name in
+    let cfields = ci.ciFields in
+    let fields = e.fields in
+    let _ = if arrayLength cfields == 0 then rFail ("constructor '" ++ ci.ciName ++ "' has no named fields") else 0 in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields cfields 0 (arrayLength fields) ("constructor '" ++ ci.ciName ++ "'") in
+    let _ = if arrayLength fields != arrayLength cfields then
+      rFail ("constructor '" ++ ci.ciName ++ "' expects " ++ strFromInt (arrayLength cfields) ++ " named fields, got " ++ strFromInt (arrayLength fields))
+    else 0 in
+    let args = arrayNew () in
+    let _ = resolveNamedCtorArgs cfields fields 0 (arrayLength cfields) scope args in
+    { k = RApp, fn = { k = RConRef, ctor = ci }, args = args }
+  else if hasTypeInfoName e.name == 1 then
+    let tinfo = lookupTypeInfo e.name in
+    let _ = if tinfo.tiIsRecord != 1 then rFail ("type '" ++ tinfo.tiName ++ "' is not a record or constructor") else 0 in
+    let fields = e.fields in
+    let _ = checkNamedFieldUnique fields (mapNew ()) 0 (arrayLength fields) in
+    let _ = checkFieldsKnown fields tinfo.tiFields 0 (arrayLength fields) ("record '" ++ tinfo.tiName ++ "'") in
+    let _ = if arrayLength fields != arrayLength tinfo.tiFields then
+      rFail ("record constructor '" ++ tinfo.tiName ++ "' expects all " ++ strFromInt (arrayLength tinfo.tiFields) ++ " fields")
+    else 0 in
+    let rfields = arrayNew () in
+    let _ = resolveNamedRecordExprFields tinfo.tiFields fields 0 (arrayLength tinfo.tiFields) scope rfields in
+    { k = RRecord, fields = rfields }
+  else rFail ("unknown constructor or record type '" ++ e.name ++ "'")
+
+resolveNamedCtorArgs cfields fields i n scope args =
+  if i >= n then 0
+  else
+    let label = arrayGet cfields i in
+    let idx = findNamedFieldIndex fields label 0 (arrayLength fields) in
+    let _ = if idx >= 0 then 0 else rFail ("missing named field '" ++ label ++ "'") in
+    let f = arrayGet fields idx in
+    let _ = arrayPush args (resolveExpr f.val scope) in
+    resolveNamedCtorArgs cfields fields (i + 1) n scope args
+
+resolveNamedRecordExprFields tfields fields i n scope out =
+  if i >= n then 0
+  else
+    let label = arrayGet tfields i in
+    let idx = findNamedFieldIndex fields label 0 (arrayLength fields) in
+    let _ = if idx >= 0 then 0 else rFail ("missing record field '" ++ label ++ "'") in
+    let f = arrayGet fields idx in
+    let _ = arrayPush out { fid = fieldId label, label = label, val = resolveExpr f.val scope } in
+    resolveNamedRecordExprFields tfields fields (i + 1) n scope out
 
 resolveExprList exprs i n scope out =
   if i >= n then 0
@@ -5751,7 +5983,7 @@ resolveDataCtors info tinfo ctors i n =
     let cd = arrayGet ctors i in
     let _ = if mapHas info.miLocalCtor cd.cname then rFail ("duplicate constructor '" ++ cd.cname ++ "'") else 0 in
     let cid = freshCtorId () in
-    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity, ciTypeName = tinfo.tiCanonical, ciSchemeBox = arrayNew () } in
+    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity, ciTypeName = tinfo.tiCanonical, ciFields = cd.cfields, ciSchemeBox = arrayNew () } in
     let _ = mapSet info.miLocalCtor cd.cname ci in
     let _ = mapSet (rScopeC ()) cd.cname ci in
     let _ = arrayPush gCtors ci in
