@@ -1,0 +1,29 @@
+apply : (a -> b) -> a -> b
+apply f x = f x
+
+add : Int -> Int -> Int
+add x y = x + y
+
+compose : (b -> c) -> (a -> b) -> a -> c
+compose f g x = f (g x)
+
+main : () ->{io} ()
+main () =
+  let
+    inc = \x => x + 1
+    add10 = add 10
+    twice = \f x => f (f x)
+    xs = [1, 2, 3, 4]
+    ys = map inc xs
+    zs = filter (\x => x > 2) ys
+    sum = foldl (\acc x => acc + x) 0 zs
+    yes = if sum == 12 then "ok" else "bad"
+    pair = (sum, yes)
+    _ = println yes
+    _ = println (strFromInt (firstOf pair))
+    _ = println (secondOf pair)
+    _ = println (strFromInt (apply add10 5))
+    _ = println (strFromInt (twice inc 10))
+    _ = println (strFromInt (compose inc inc 1))
+    localFun = \a b => a * b
+  in println (strFromInt (localFun 6 7))

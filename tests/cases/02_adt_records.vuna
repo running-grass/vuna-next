@@ -1,0 +1,38 @@
+data Color(..) : Type where
+  Red : Color
+  Green : Color
+  Blue : Color
+
+record Point where
+  x : Int
+  y : Int
+
+describe : Color -> String
+describe Red = "red"
+describe Green = "green"
+describe _ = "other"
+
+addPoints : Point -> Point -> Point
+addPoints a b = { x = a.x + b.x, y = a.y + b.y }
+
+shift : Point -> Point
+shift p = { p | x = p.x + 10 }
+
+getX : Point -> Int
+getX { x = v, y = _ } = v
+
+main : () ->{io} ()
+main () =
+  let
+    p = { x = 1, y = 2 }
+    q = addPoints p { x = 3, y = 4 }
+    r = shift q
+    c = case Green of
+      Red => "r"
+      Green => "g"
+      Blue => "b"
+    _ = println (describe Red)
+    _ = println (describe Blue)
+    _ = println c
+    _ = println (strFromInt (getX r))
+  in println (strConcat "x=" (strFromInt r.x))

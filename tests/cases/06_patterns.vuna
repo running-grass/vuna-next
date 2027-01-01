@@ -1,0 +1,75 @@
+data Tree a(..) : Type where
+  Leaf : Tree a
+  Node : Tree a -> a -> Tree a -> Tree a
+
+sumTree : Tree Int -> Int
+sumTree Leaf = 0
+sumTree (Node l v r) = sumTree l + v + sumTree r
+
+record Box where
+  val : Int
+  tag : String
+
+checkBox : Box -> String
+checkBox { val = 0, tag = "zero" } = "zero!"
+checkBox { val = v, tag = t } = t ++ ":" ++ strFromInt v
+
+openVal : Box -> Int
+openVal { val = v, .. } = v
+
+pairSwap : (a, b) -> (b, a)
+pairSwap (x, y) = (y, x)
+
+listSum : List Int -> Int
+listSum [] = 0
+listSum (x :: xs) = x + listSum xs
+
+maybeMap : (a -> b) -> Maybe a -> Maybe b
+maybeMap _ Nothing = Nothing
+maybeMap f (Just x) = Just (f x)
+
+asPat : List Int -> String
+asPat xs@(x :: _) = strFromInt x ++ "/" ++ strFromInt (length xs)
+asPat [] = "empty"
+
+localLet : Int -> Int
+localLet n =
+  let
+    double x = x * 2
+    (a, b) = (n, n + 1)
+  in double a + b
+
+data Box2 a(..) : Type where
+  MkBox : {a : Type} -> a -> Box2 a
+
+unbox : Box2 a -> a
+unbox (MkBox x) = x
+
+main : () ->{io} ()
+main () =
+  let
+    tree = Node (Node Leaf 1 Leaf) 2 (Node Leaf 3 Leaf)
+    box = { val = 0, tag = "zero" }
+    box2 = { box | val = 5 }
+    swapped = pairSwap (1, "two")
+    m = maybeMap (\x => x + 1) (Just 4)
+    m2 = maybeMap (\x => x + 1) Nothing
+    msg = case m of
+      Just v => strFromInt v
+      Nothing => "none"
+    msg2 = case m2 of
+      Just v => strFromInt v
+      Nothing => "none"
+    _ = println (strFromInt (sumTree tree))
+    _ = println (checkBox box)
+    _ = println (checkBox box2)
+    _ = println (strFromInt (openVal box2))
+    _ = println (firstOf swapped)
+    _ = println (strFromInt (secondOf swapped))
+    _ = println (strFromInt (listSum [1, 2, 3, 4]))
+    _ = println (asPat [7, 8, 9])
+    _ = println (asPat [])
+    _ = println (strFromInt (localLet 10))
+    _ = println msg
+    _ = println msg2
+  in println (unbox (MkBox "boxed"))

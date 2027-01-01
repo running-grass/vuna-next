@@ -1,0 +1,15 @@
+main : () ->{io} ()
+main () =
+  let
+    a0 = argAt 0
+    _ = println a0
+    path = "tmp_test_file.txt"
+    _ = writeFile path ("hello " ++ a0 ++ "\nsecond")
+    content = readFile path
+    exists = fileExists path
+    missing = fileExists "no_such_file_xyz"
+    st1 = system "exit 0"
+    st2 = system "exit 3"
+    _ = println content
+    _ = println (if exists && not missing && st1 == 0 then "fsok" else "fsbad")
+  in println (strFromInt st2)

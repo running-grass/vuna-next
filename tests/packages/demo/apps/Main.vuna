@@ -1,0 +1,15 @@
+import qualified Util as U
+import Facade
+import qualified Secret as S
+
+main : () ->{io} ()
+main () =
+  let
+    c = case U.Red of
+      U.Red => "R"
+      U.Blue => "B"
+    _ = println c
+    _ = println (U.describe Blue)
+    _ = println (describe Red)
+    _ = println (strFromInt (U.bump utilVal))
+  in println (strFromInt S.answer)

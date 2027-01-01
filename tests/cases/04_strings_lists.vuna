@@ -1,0 +1,40 @@
+record Pair2 where
+  fst : Int
+  snd : String
+
+main : () ->{io} ()
+main () =
+  let
+    s = "abc" ++ "def"
+    n = strLength s
+    c = strAt s 1
+    sub = strSubstring 2 3 s
+    txt = "len=${strFromInt n} sub=${sub}"
+    xs = [10, 20, 30]
+    xs2 = 5 :: xs
+    total = foldl (\a x => a + x) 0 xs2
+    rev = reverse xs2
+    mem1 = mem (\a b => a == b) 20 xs2
+    hd = case head rev of
+      Just v => strFromInt v
+      Nothing => "none"
+    p = { fst = total, snd = hd }
+    _ = println txt
+    _ = println (strFromInt c)
+    _ = println (strFromInt (length xs2))
+    _ = println (strFromInt total)
+    _ = println p.snd
+    _ = println (if mem1 then "yes" else "no")
+    arr = arrayNew ()
+    _ = arrayPush arr "a"
+    _ = arrayPush arr "b"
+    m = mapNew ()
+    _ = mapSet m "k1" 7
+    _ = mapSet m "k2" 9
+    _ = println (strFromInt (arrayLength arr))
+    _ = println (arrayGet arr 1)
+    _ = println (strFromInt (mapGet m "k1" 0))
+    _ = println (strFromInt (mapGet m "missing" 42))
+    _ = println (if mapHas m "k2" then "has" else "no")
+    _ = mapRemove m "k2"
+  in println (if mapHas m "k2" then "still" else "removed")

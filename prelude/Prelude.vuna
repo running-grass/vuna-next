@@ -1,0 +1,92 @@
+-- | Bootstrap vuna Prelude: implicit import for every module.
+-- Only data declarations and ordinary functions; runtime primitives are
+-- compiler-provided builtins (see docs/bootstrap.md).
+
+export data Unit(..) : Type where
+  Unit : Unit
+
+export data Bool(..) : Type where
+  False : Bool
+  True : Bool
+
+export data Maybe a(..) : Type where
+  Nothing : Maybe a
+  Just : a -> Maybe a
+
+export data List a(..) : Type where
+  Nil : List a
+  Cons : a -> List a -> List a
+
+export data Result a e(..) : Type where
+  Ok : a -> Result a e
+  Err : e -> Result a e
+
+export data Ordering(..) : Type where
+  LT : Ordering
+  EQ : Ordering
+  GT : Ordering
+
+export not : Bool -> Bool
+not True = False
+not False = True
+
+export and : Bool -> Bool -> Bool
+and True b = b
+and False _ = False
+
+export or : Bool -> Bool -> Bool
+or True _ = True
+or False b = b
+
+export xor : Bool -> Bool -> Bool
+xor True b = not b
+xor False b = b
+
+export append : List a -> List a -> List a
+append Nil ys = ys
+append (Cons x xs) ys = Cons x (append xs ys)
+
+export map : (a -> b) -> List a -> List b
+map _ Nil = Nil
+map f (Cons x xs) = Cons (f x) (map f xs)
+
+export filter : (a -> Bool) -> List a -> List a
+filter _ Nil = Nil
+filter p (Cons x xs) = if p x then Cons x (filter p xs) else filter p xs
+
+export foldl : (b -> a -> b) -> b -> List a -> b
+foldl _ acc Nil = acc
+foldl f acc (Cons x xs) = foldl f (f acc x) xs
+
+export foldr : (a -> b -> b) -> b -> List a -> b
+foldr _ acc Nil = acc
+foldr f acc (Cons x xs) = f x (foldr f acc xs)
+
+export length : List a -> Int
+length Nil = 0
+length (Cons _ xs) = 1 + length xs
+
+export reverse : List a -> List a
+reverse xs = reverseOnto xs Nil
+
+reverseOnto : List a -> List a -> List a
+reverseOnto Nil acc = acc
+reverseOnto (Cons x xs) acc = reverseOnto xs (Cons x acc)
+
+export mem : (a -> a -> Bool) -> a -> List a -> Bool
+mem _ _ Nil = False
+mem eq x (Cons y ys) = eq x y || mem eq x ys
+
+export head : List a -> Maybe a
+head Nil = Nothing
+head (Cons x _) = Just x
+
+export tail : List a -> Maybe (List a)
+tail Nil = Nothing
+tail (Cons _ xs) = Just xs
+
+export fst : (a, b) -> a
+fst (x, _) = x
+
+export snd : (a, b) -> b
+snd (_, y) = y

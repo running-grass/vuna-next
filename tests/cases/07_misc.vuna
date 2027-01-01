@@ -1,0 +1,32 @@
+data Box(..) : Type where
+  MkBox : Int -> Box
+
+getBox : Box -> Int
+getBox (MkBox n) = n
+
+classify : Int -> String
+classify n =
+  if n < 0 then
+    "negative"
+  else if n == 0 then
+    "zero"
+  else
+    "positive"
+
+main : () ->{io} ()
+main () =
+  let
+    a = let x = 5 in x + 1
+    b = 1 + 2 * 3
+    c = (1 + 2) * 3
+    boxes = map MkBox [1, 2, 3]
+    total = foldl (\acc bx => acc + getBox bx) 0 boxes
+    justs = map Just [4, 5]
+    s = case justs of
+      Just x :: _ => "first=${strFromInt x}"
+      _ => "none"
+    _ = println (strFromInt a)
+    _ = println (strFromInt b)
+    _ = println (strFromInt c)
+    _ = println (strFromInt total)
+  in println (classify (-3) ++ "," ++ classify 0 ++ "," ++ s)

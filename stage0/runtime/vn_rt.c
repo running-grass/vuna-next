@@ -1,0 +1,787 @@
+#include "vn_rt.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+/* ------------------------------------------------------------------ */
+/* Basic helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+void rt_panic(const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "vuna runtime error: %s\n", msg);
+    exit(1);
+}
+
+void rt_match_fail(void) {
+    rt_panic("non-exhaustive pattern match");
+}
+
+static void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) rt_panic("out of memory");
+    return p;
+}
+
+static void *xcalloc(size_t n, size_t sz) {
+    void *p = calloc(n ? n : 1, sz ? sz : 1);
+    if (!p) rt_panic("out of memory");
+    return p;
+}
+
+static void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) rt_panic("out of memory");
+    return q;
+}
+
+enum {
+    K_ADT = 1,
+    K_PAIR = 2,
+    K_REC = 3,
+    K_STR = 4,
+    K_CLOSURE = 5,
+    K_ARR = 6,
+    K_MAP = 7,
+};
+
+typedef struct {
+    uint32_t kind;
+    uint32_t tag;
+    uint32_t len;
+    uint32_t cap;
+} Obj;
+
+static Obj *as_obj(Val v, const char *what) {
+    if (v == 0 || (v & 1)) rt_panic(what);
+    return (Obj *)v;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tagged integers                                                    */
+/* ------------------------------------------------------------------ */
+
+Val rt_int(int64_t n) {
+    return ((Val)n << 1) | 1;
+}
+
+int rt_is_int(Val v) {
+    return (int)(v & 1);
+}
+
+int64_t rt_as_int(Val v) {
+    if (!rt_is_int(v)) rt_panic("expected Int");
+    return ((int64_t)v) >> 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* ADT / pair / records                                               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Obj h;
+    Val fields[];
+} AdtObj;
+
+Val rt_alloc_adt(uint32_t ctor, uint32_t n, Val *fields) {
+    AdtObj *o = (AdtObj *)xcalloc(1, sizeof(AdtObj) + (size_t)n * sizeof(Val));
+    o->h.kind = K_ADT;
+    o->h.tag = ctor;
+    o->h.len = n;
+    for (uint32_t i = 0; i < n; i++) o->fields[i] = fields[i];
+    return (Val)o;
+}
+
+int rt_is_adt(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_ADT;
+}
+
+uint32_t rt_adt_tag(Val v) {
+    if (!rt_is_adt(v)) rt_panic("expected data value");
+    return ((Obj *)v)->tag;
+}
+
+Val rt_adt_field(Val v, uint32_t i) {
+    if (!rt_is_adt(v)) rt_panic("expected data value");
+    AdtObj *o = (AdtObj *)v;
+    if (i >= o->h.len) rt_panic("constructor field out of range");
+    return o->fields[i];
+}
+
+int rt_is_ctor(Val v, uint32_t ctor) {
+    return rt_is_adt(v) && ((Obj *)v)->tag == ctor;
+}
+
+/* Pair/tuple object used by tuple syntax. */
+Val rt_tuple_make(uint32_t n, Val *fields) {
+    AdtObj *o = (AdtObj *)xcalloc(1, sizeof(AdtObj) + (size_t)n * sizeof(Val));
+    o->h.kind = K_PAIR;
+    o->h.tag = 0;
+    o->h.len = n;
+    for (uint32_t i = 0; i < n; i++) o->fields[i] = fields[i];
+    return (Val)o;
+}
+
+Val rt_pair_make(Val a, Val b) {
+    Val fs[2] = { a, b };
+    return rt_tuple_make(2, fs);
+}
+
+int rt_is_pair(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_PAIR;
+}
+
+uint32_t rt_pair_count(Val v) {
+    if (!rt_is_pair(v)) rt_panic("expected pair/tuple");
+    return ((Obj *)v)->len;
+}
+
+Val rt_pair_field(Val v, uint32_t i) {
+    if (!rt_is_pair(v)) rt_panic("expected pair/tuple");
+    AdtObj *o = (AdtObj *)v;
+    if (i >= o->h.len) rt_panic("pair field out of range");
+    return o->fields[i];
+}
+
+Val rt_first(Val v) { return rt_pair_field(v, 0); }
+Val rt_second(Val v) { return rt_pair_field(v, 1); }
+
+typedef struct {
+    Obj h;
+    uint32_t *ids;
+    Val *vals;
+} RecObj;
+
+Val rt_alloc_rec(uint32_t n, const uint32_t *ids, const Val *vals) {
+    RecObj *o = (RecObj *)xcalloc(1, sizeof(RecObj));
+    o->h.kind = K_REC;
+    o->h.len = n;
+    o->ids = (uint32_t *)xcalloc(n ? n : 1, sizeof(uint32_t));
+    o->vals = (Val *)xcalloc(n ? n : 1, sizeof(Val));
+    for (uint32_t i = 0; i < n; i++) {
+        o->ids[i] = ids[i];
+        o->vals[i] = vals[i];
+    }
+    return (Val)o;
+}
+
+int rt_is_rec(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_REC;
+}
+
+uint32_t rt_rec_count(Val v) {
+    if (!rt_is_rec(v)) rt_panic("expected record");
+    return ((Obj *)v)->len;
+}
+
+int rt_rec_has(Val v, uint32_t id) {
+    if (!rt_is_rec(v)) return 0;
+    RecObj *o = (RecObj *)v;
+    for (uint32_t i = 0; i < o->h.len; i++) {
+        if (o->ids[i] == id) return 1;
+    }
+    return 0;
+}
+
+Val rt_rec_get(Val v, uint32_t id) {
+    if (!rt_is_rec(v)) rt_panic("expected record");
+    RecObj *o = (RecObj *)v;
+    for (uint32_t i = 0; i < o->h.len; i++) {
+        if (o->ids[i] == id) return o->vals[i];
+    }
+    rt_panic("record field missing");
+    return 0;
+}
+
+Val rt_rec_set(Val v, uint32_t id, Val val) {
+    if (!rt_is_rec(v)) rt_panic("record update needs a record");
+    RecObj *o = (RecObj *)v;
+    uint32_t found = o->h.len;
+    for (uint32_t i = 0; i < o->h.len; i++) {
+        if (o->ids[i] == id) { found = i; break; }
+    }
+    uint32_t n = o->h.len + (found == o->h.len ? 1 : 0);
+    uint32_t *ids = (uint32_t *)xcalloc(n ? n : 1, sizeof(uint32_t));
+    Val *vals = (Val *)xcalloc(n ? n : 1, sizeof(Val));
+    for (uint32_t i = 0; i < o->h.len; i++) {
+        ids[i] = o->ids[i];
+        vals[i] = o->vals[i];
+    }
+    if (found == o->h.len) {
+        ids[o->h.len] = id;
+        vals[o->h.len] = val;
+    } else {
+        vals[found] = val;
+    }
+    RecObj *r = (RecObj *)xcalloc(1, sizeof(RecObj));
+    r->h.kind = K_REC;
+    r->h.len = n;
+    r->ids = ids;
+    r->vals = vals;
+    return (Val)r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Strings                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Obj h;
+    char data[];
+} StrObj;
+
+Val rt_str_new(const char *data, size_t len) {
+    StrObj *o = (StrObj *)xmalloc(sizeof(StrObj) + len + 1);
+    o->h.kind = K_STR;
+    o->h.tag = 0;
+    o->h.len = (uint32_t)len;
+    if (len) memcpy(o->data, data, len);
+    o->data[len] = '\0';
+    return (Val)o;
+}
+
+int rt_is_str(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_STR;
+}
+
+static StrObj *as_str(Val v) {
+    if (!rt_is_str(v)) rt_panic("expected String");
+    return (StrObj *)v;
+}
+
+Val rt_str_concat(Val a, Val b) {
+    StrObj *x = as_str(a);
+    StrObj *y = as_str(b);
+    size_t n = (size_t)x->h.len + (size_t)y->h.len;
+    StrObj *o = (StrObj *)xmalloc(sizeof(StrObj) + n + 1);
+    o->h.kind = K_STR;
+    o->h.tag = 0;
+    o->h.len = (uint32_t)n;
+    if (x->h.len) memcpy(o->data, x->data, x->h.len);
+    if (y->h.len) memcpy(o->data + x->h.len, y->data, y->h.len);
+    o->data[n] = '\0';
+    return (Val)o;
+}
+
+Val rt_str_concat_many(uint32_t n, Val *parts) {
+    size_t total = 0;
+    for (uint32_t i = 0; i < n; i++) total += as_str(parts[i])->h.len;
+    StrObj *o = (StrObj *)xmalloc(sizeof(StrObj) + total + 1);
+    o->h.kind = K_STR;
+    o->h.tag = 0;
+    o->h.len = (uint32_t)total;
+    size_t at = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        StrObj *p = as_str(parts[i]);
+        if (p->h.len) memcpy(o->data + at, p->data, p->h.len);
+        at += p->h.len;
+    }
+    o->data[total] = '\0';
+    return (Val)o;
+}
+
+int rt_str_eq(Val a, Val b) {
+    StrObj *x = as_str(a);
+    StrObj *y = as_str(b);
+    if (x->h.len != y->h.len) return 0;
+    return memcmp(x->data, y->data, x->h.len) == 0;
+}
+
+int rt_str_eq_cstr(Val a, const char *s, size_t len) {
+    StrObj *x = as_str(a);
+    if (x->h.len != len) return 0;
+    return memcmp(x->data, s, len) == 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Closures                                                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Obj h;
+    VnFn fn;
+    uint32_t arity;
+    uint32_t nenv;
+    uint32_t nbound;
+    Val data[];
+} ClosureObj;
+
+Val rt_closure(VnFn fn, uint32_t arity, uint32_t nenv, Val *env) {
+    ClosureObj *o = (ClosureObj *)xcalloc(1, sizeof(ClosureObj) + (size_t)nenv * sizeof(Val));
+    o->h.kind = K_CLOSURE;
+    o->h.tag = 0;
+    o->h.cap = arity;
+    o->h.len = nenv;
+    o->fn = fn;
+    o->arity = arity;
+    o->nenv = nenv;
+    o->nbound = 0;
+    for (uint32_t i = 0; i < nenv; i++) o->data[i] = env[i];
+    return (Val)o;
+}
+
+Val rt_apply(Val fn, uint32_t argc, Val *argv) {
+    if (fn == 0 || (fn & 1) || ((Obj *)fn)->kind != K_CLOSURE) {
+        rt_panic("attempt to call a non-function value");
+    }
+    ClosureObj *c = (ClosureObj *)fn;
+    uint32_t total = c->nbound + argc;
+    if (total < c->arity) {
+        ClosureObj *n = (ClosureObj *)xcalloc(
+            1, sizeof(ClosureObj) + (size_t)(c->nenv + total) * sizeof(Val));
+        n->h.kind = K_CLOSURE;
+        n->h.cap = c->arity;
+        n->h.len = c->nenv + total;
+        n->fn = c->fn;
+        n->arity = c->arity;
+        n->nenv = c->nenv;
+        n->nbound = total;
+        for (uint32_t i = 0; i < c->nenv; i++) n->data[i] = c->data[i];
+        for (uint32_t i = 0; i < c->nbound; i++) n->data[c->nenv + i] = c->data[c->nenv + i];
+        for (uint32_t i = 0; i < argc; i++) n->data[c->nenv + c->nbound + i] = argv[i];
+        return (Val)n;
+    }
+    Val stackbuf[16];
+    uint32_t need = c->arity;
+    Val *args = need <= 16 ? stackbuf : (Val *)xmalloc((size_t)need * sizeof(Val));
+    for (uint32_t i = 0; i < c->nbound && i < need; i++) {
+        args[i] = c->data[c->nenv + i];
+    }
+    uint32_t take = need - c->nbound;
+    for (uint32_t i = 0; i < take; i++) args[c->nbound + i] = argv[i];
+    Val envp = 0;
+    Val *env_ptr = c->nenv ? &c->data[0] : NULL;
+    (void)envp;
+    Val result = c->fn(env_ptr, need ? args : NULL);
+    if (need > 16) free(args);
+    if (argc > take) {
+        return rt_apply(result, argc - take, argv + take);
+    }
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* Equality / ordering                                                */
+/* ------------------------------------------------------------------ */
+
+int rt_eq(Val a, Val b) {
+    if (a == b) return 1;
+    if (rt_is_int(a) || rt_is_int(b)) return 0;
+    if (a == 0 || b == 0) return 0;
+    Obj *oa = (Obj *)a;
+    Obj *ob = (Obj *)b;
+    if (oa->kind != ob->kind) return 0;
+    switch (oa->kind) {
+    case K_STR: {
+        StrObj *x = (StrObj *)a;
+        StrObj *y = (StrObj *)b;
+        return x->h.len == y->h.len && memcmp(x->data, y->data, x->h.len) == 0;
+    }
+    case K_ADT: {
+        if (oa->tag != ob->tag || oa->len != ob->len) return 0;
+        AdtObj *x = (AdtObj *)a;
+        AdtObj *y = (AdtObj *)b;
+        for (uint32_t i = 0; i < oa->len; i++) {
+            if (!rt_eq(x->fields[i], y->fields[i])) return 0;
+        }
+        return 1;
+    }
+    case K_PAIR: {
+        if (oa->len != ob->len) return 0;
+        AdtObj *x = (AdtObj *)a;
+        AdtObj *y = (AdtObj *)b;
+        for (uint32_t i = 0; i < oa->len; i++) {
+            if (!rt_eq(x->fields[i], y->fields[i])) return 0;
+        }
+        return 1;
+    }
+    case K_REC: {
+        RecObj *x = (RecObj *)a;
+        RecObj *y = (RecObj *)b;
+        if (x->h.len != y->h.len) return 0;
+        for (uint32_t i = 0; i < x->h.len; i++) {
+            if (!rt_rec_has(b, x->ids[i])) return 0;
+            if (!rt_eq(x->vals[i], rt_rec_get(b, x->ids[i]))) return 0;
+        }
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+int rt_ne(Val a, Val b) { return !rt_eq(a, b); }
+
+static int rt_compare(Val a, Val b) {
+    if (rt_is_int(a) && rt_is_int(b)) {
+        int64_t x = rt_as_int(a), y = rt_as_int(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    if (rt_is_str(a) && rt_is_str(b)) {
+        StrObj *x = (StrObj *)a;
+        StrObj *y = (StrObj *)b;
+        uint32_t n = x->h.len < y->h.len ? x->h.len : y->h.len;
+        int c = memcmp(x->data, y->data, n);
+        if (c != 0) return c < 0 ? -1 : 1;
+        return x->h.len < y->h.len ? -1 : (x->h.len > y->h.len ? 1 : 0);
+    }
+    rt_panic("ordering comparison expects two Ints or two Strings");
+    return 0;
+}
+
+int rt_lt(Val a, Val b) { return rt_compare(a, b) < 0; }
+int rt_le(Val a, Val b) { return rt_compare(a, b) <= 0; }
+int rt_gt(Val a, Val b) { return rt_compare(a, b) > 0; }
+int rt_ge(Val a, Val b) { return rt_compare(a, b) >= 0; }
+
+/* ------------------------------------------------------------------ */
+/* Arithmetic                                                         */
+/* ------------------------------------------------------------------ */
+
+Val rt_add(Val a, Val b) { return rt_int(rt_as_int(a) + rt_as_int(b)); }
+Val rt_sub(Val a, Val b) { return rt_int(rt_as_int(a) - rt_as_int(b)); }
+Val rt_mul(Val a, Val b) { return rt_int(rt_as_int(a) * rt_as_int(b)); }
+
+Val rt_div(Val a, Val b) {
+    int64_t y = rt_as_int(b);
+    if (y == 0) rt_panic("division by zero");
+    return rt_int(rt_as_int(a) / y);
+}
+
+Val rt_mod(Val a, Val b) {
+    int64_t y = rt_as_int(b);
+    if (y == 0) rt_panic("division by zero");
+    return rt_int(rt_as_int(a) % y);
+}
+
+Val rt_neg(Val a) { return rt_int(-rt_as_int(a)); }
+
+/* ------------------------------------------------------------------ */
+/* String builtins                                                    */
+/* ------------------------------------------------------------------ */
+
+Val rt_str_length(Val s) {
+    StrObj *x = as_str(s);
+    return rt_int((int64_t)x->h.len);
+}
+
+Val rt_str_at(Val s, Val i) {
+    StrObj *x = as_str(s);
+    int64_t idx = rt_as_int(i);
+    if (idx < 0 || (uint64_t)idx >= x->h.len) rt_panic("strAt out of bounds");
+    return rt_int((unsigned char)x->data[idx]);
+}
+
+Val rt_str_substring(Val start, Val len, Val s) {
+    StrObj *x = as_str(s);
+    int64_t st = rt_as_int(start);
+    int64_t ln = rt_as_int(len);
+    int64_t slen = (int64_t)x->h.len;
+    if (st < 0) st = 0;
+    if (st > slen) st = slen;
+    if (ln < 0) ln = 0;
+    if (st + ln > slen) ln = slen - st;
+    return rt_str_new(x->data + st, (size_t)ln);
+}
+
+Val rt_str_from_int(Val i) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%lld", (long long)rt_as_int(i));
+    return rt_str_new(buf, (size_t)n);
+}
+
+Val rt_str_to_int(Val s) {
+    StrObj *x = as_str(s);
+    char *end = NULL;
+    long long v = strtoll(x->data, &end, 10);
+    if (end == x->data || *end != '\0') rt_panic("strToInt: invalid integer");
+    return rt_int((int64_t)v);
+}
+
+Val rt_str_from_code(Val c) {
+    int64_t code = rt_as_int(c);
+    if (code < 0 || code > 255) rt_panic("strFromCode out of range");
+    char ch = (char)code;
+    return rt_str_new(&ch, 1);
+}
+
+Val rt_str_of_val(Val v) {
+    if (rt_is_str(v)) return v;
+    if (rt_is_int(v)) return rt_str_from_int(v);
+    rt_panic("string interpolation supports only String and Int");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* IO / process builtins                                              */
+/* ------------------------------------------------------------------ */
+
+void rt_print(Val s) {
+    StrObj *x = as_str(s);
+    if (x->h.len) fwrite(x->data, 1, x->h.len, stdout);
+}
+
+void rt_println(Val s) {
+    rt_print(s);
+    fputc('\n', stdout);
+}
+
+void rt_eprint(Val s) {
+    StrObj *x = as_str(s);
+    if (x->h.len) fwrite(x->data, 1, x->h.len, stderr);
+}
+
+void rt_eprintln(Val s) {
+    rt_eprint(s);
+    fputc('\n', stderr);
+}
+
+Val rt_read_file(Val path) {
+    StrObj *p = as_str(path);
+    FILE *f = fopen(p->data, "rb");
+    if (!f) rt_panic("readFile: cannot open file");
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); rt_panic("readFile: seek failed"); }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); rt_panic("readFile: ftell failed"); }
+    rewind(f);
+    char *buf = (char *)xmalloc((size_t)sz + 1);
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    Val s = rt_str_new(buf, got);
+    free(buf);
+    return s;
+}
+
+void rt_write_file(Val path, Val content) {
+    StrObj *p = as_str(path);
+    StrObj *c = as_str(content);
+    FILE *f = fopen(p->data, "wb");
+    if (!f) rt_panic("writeFile: cannot open file");
+    if (c->h.len) fwrite(c->data, 1, c->h.len, f);
+    fclose(f);
+}
+
+int rt_file_exists(Val path) {
+    StrObj *p = as_str(path);
+    struct stat st;
+    return stat(p->data, &st) == 0;
+}
+
+Val rt_system(Val cmd) {
+    StrObj *c = as_str(cmd);
+    fflush(stdout);
+    int status = system(c->data);
+    if (status == -1) return rt_int(-1);
+    if (WIFEXITED(status)) return rt_int(WEXITSTATUS(status));
+    return rt_int(status);
+}
+
+void rt_exit(Val code) {
+    fflush(stdout);
+    exit((int)rt_as_int(code));
+}
+
+static int g_argc = 0;
+static char **g_argv = NULL;
+
+void rt_set_args(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+}
+
+Val rt_arg_count(Val unit) {
+    (void)unit;
+    int n = g_argc - 1;
+    return rt_int(n > 0 ? n : 0);
+}
+
+Val rt_arg_at(Val i) {
+    int64_t idx = rt_as_int(i);
+    int n = g_argc - 1;
+    if (idx < 0 || idx >= n) rt_panic("argAt out of bounds");
+    const char *s = g_argv[(int)idx + 1];
+    return rt_str_new(s, strlen(s));
+}
+
+/* ------------------------------------------------------------------ */
+/* Mutable arrays                                                     */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Obj h;
+    Val *data;
+} ArrObj;
+
+Val rt_array_new(Val unit) {
+    (void)unit;
+    ArrObj *o = (ArrObj *)xcalloc(1, sizeof(ArrObj));
+    o->h.kind = K_ARR;
+    o->h.len = 0;
+    o->h.cap = 8;
+    o->data = (Val *)xcalloc(8, sizeof(Val));
+    return (Val)o;
+}
+
+static ArrObj *as_arr(Val v) {
+    if (v == 0 || (v & 1) || ((Obj *)v)->kind != K_ARR) rt_panic("expected Array");
+    return (ArrObj *)v;
+}
+
+void rt_array_push(Val arr, Val x) {
+    ArrObj *a = as_arr(arr);
+    if (a->h.len == a->h.cap) {
+        a->h.cap = a->h.cap ? a->h.cap * 2 : 8;
+        a->data = (Val *)xrealloc(a->data, (size_t)a->h.cap * sizeof(Val));
+    }
+    a->data[a->h.len++] = x;
+}
+
+Val rt_array_get(Val arr, Val i) {
+    ArrObj *a = as_arr(arr);
+    int64_t idx = rt_as_int(i);
+    if (idx < 0 || (uint64_t)idx >= a->h.len) rt_panic("arrayGet out of bounds");
+    return a->data[idx];
+}
+
+void rt_array_set(Val arr, Val i, Val x) {
+    ArrObj *a = as_arr(arr);
+    int64_t idx = rt_as_int(i);
+    if (idx < 0 || (uint64_t)idx >= a->h.len) rt_panic("arraySet out of bounds");
+    a->data[idx] = x;
+}
+
+Val rt_array_length(Val arr) {
+    ArrObj *a = as_arr(arr);
+    return rt_int((int64_t)a->h.len);
+}
+
+/* ------------------------------------------------------------------ */
+/* Mutable string-keyed maps                                          */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Obj h;
+    Val *keys;
+    Val *vals;
+    size_t cap;
+    size_t len;
+    size_t used;
+} MapObj;
+
+#define MAP_EMPTY ((Val)0)
+#define MAP_TOMB ((Val)2)
+#define MAP_MIN_CAP 16
+
+static uint64_t str_hash(StrObj *s) {
+    uint64_t h = 1469598103934665603ULL;
+    for (uint32_t i = 0; i < s->h.len; i++) {
+        h ^= (unsigned char)s->data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+Val rt_map_new(Val unit) {
+    (void)unit;
+    MapObj *m = (MapObj *)xcalloc(1, sizeof(MapObj));
+    m->h.kind = K_MAP;
+    m->cap = MAP_MIN_CAP;
+    m->len = 0;
+    m->used = 0;
+    m->keys = (Val *)xcalloc(m->cap, sizeof(Val));
+    m->vals = (Val *)xcalloc(m->cap, sizeof(Val));
+    return (Val)m;
+}
+
+static MapObj *as_map(Val v) {
+    if (v == 0 || (v & 1) || ((Obj *)v)->kind != K_MAP) rt_panic("expected Map");
+    return (MapObj *)v;
+}
+
+static size_t map_slot(MapObj *m, Val key, int *found) {
+    StrObj *ks = as_str(key);
+    uint64_t h = str_hash(ks);
+    size_t mask = m->cap - 1;
+    size_t idx = (size_t)(h & mask);
+    size_t first_tomb = (size_t)-1;
+    for (;;) {
+        Val cur = m->keys[idx];
+        if (cur == MAP_EMPTY) {
+            *found = 0;
+            return first_tomb != (size_t)-1 ? first_tomb : idx;
+        }
+        if (cur == MAP_TOMB) {
+            if (first_tomb == (size_t)-1) first_tomb = idx;
+        } else if (rt_str_eq(cur, key)) {
+            *found = 1;
+            return idx;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static void map_grow(MapObj *m) {
+    size_t old_cap = m->cap;
+    Val *old_keys = m->keys;
+    Val *old_vals = m->vals;
+    m->cap = old_cap * 2;
+    m->keys = (Val *)xcalloc(m->cap, sizeof(Val));
+    m->vals = (Val *)xcalloc(m->cap, sizeof(Val));
+    m->len = 0;
+    m->used = 0;
+    for (size_t i = 0; i < old_cap; i++) {
+        if (old_keys[i] != MAP_EMPTY && old_keys[i] != MAP_TOMB) {
+            int found = 0;
+            size_t slot = map_slot(m, old_keys[i], &found);
+            m->keys[slot] = old_keys[i];
+            m->vals[slot] = old_vals[i];
+            m->len++;
+            m->used++;
+        }
+    }
+    free(old_keys);
+    free(old_vals);
+}
+
+void rt_map_set(Val mval, Val k, Val v) {
+    MapObj *m = as_map(mval);
+    as_str(k);
+    if ((m->used + 1) * 10 >= m->cap * 7) map_grow(m);
+    int found = 0;
+    size_t slot = map_slot(m, k, &found);
+    if (!found) {
+        if (m->keys[slot] == MAP_EMPTY) m->used++;
+        else if (m->keys[slot] == MAP_TOMB) { /* reuse tombstone */ }
+        m->len++;
+    }
+    m->keys[slot] = k;
+    m->vals[slot] = v;
+}
+
+Val rt_map_get(Val mval, Val k, Val def) {
+    MapObj *m = as_map(mval);
+    int found = 0;
+    size_t slot = map_slot(m, k, &found);
+    return found ? m->vals[slot] : def;
+}
+
+int rt_map_has(Val mval, Val k) {
+    MapObj *m = as_map(mval);
+    int found = 0;
+    (void)map_slot(m, k, &found);
+    return found;
+}
+
+void rt_map_remove(Val mval, Val k) {
+    MapObj *m = as_map(mval);
+    int found = 0;
+    size_t slot = map_slot(m, k, &found);
+    if (found) {
+        m->keys[slot] = MAP_TOMB;
+        m->vals[slot] = 0;
+        m->len--;
+    }
+}
