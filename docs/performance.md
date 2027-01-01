@@ -242,6 +242,33 @@ C 固定点（不编译单文件 C）。
   `scripts/vn.py test` / `vn.py check-selfhost` / 生成 C 规模的时间与 RSS 基线：
   `./scripts/vn.py perf [--runs 3] [--only emit|build|tests|selfhost|size]`。
 
+#### check 命令与 check / emit-c 性能对比
+
+编译器 CLI 新增 lint 风格的 `check <file|dir>`：只执行 load / resolve / 类型效应 QTT
+检查（包含依赖闭包，不要求入口 `main`，不生成 C、不调用 `cc`），目录模式递归扫描
+所有 `.vuna` 并以规范模块名加载。同机实测（5 次范围，`fork/exec + wait4`，取运行前后
+计时；`check` 输出重定向到 `/dev/null`）：
+
+| 场景 | 耗时 | RSS 峰值 |
+|---|---:|---:|
+| `check packages/compiler/apps/Main.vuna --root packages/compiler`（入口闭包，35 模块） | **0.578–0.598 s**（avg 0.586） | **29.4–29.5 MiB**（avg 29.5） |
+| `check packages/compiler --root packages/compiler`（目录全量，34 目标文件 / 35 模块） | **0.586–0.600 s**（avg 0.593） | **29.3–29.6 MiB**（avg 29.4） |
+| `emit-c packages/compiler/apps/Main.vuna` 默认 split 8 | **0.667–0.687 s**（avg 0.676） | **35.8–35.9 MiB**（avg 35.8） |
+| `emit-c packages/compiler/apps/Main.vuna --split 0` | **0.665–0.684 s**（avg 0.674） | **35.5–36.0 MiB**（avg 35.8） |
+| `check tests/cases/01_hello.vuna` | **0.039–0.043 s**（avg 0.042） | **8.8 MiB** |
+| `emit-c tests/cases/01_hello.vuna --split 0` | **0.038–0.041 s**（avg 0.039） | **8.8 MiB** |
+
+观察：
+
+- 在完整编译器闭包上，`check` 比默认 `emit-c` 快约 **0.09 s（约 13%）**，RSS 低约
+  **6.3 MiB（约 18%）**；差异来自省去单态化/可达性裁剪/切分分组与 C 文本生成，
+  而前端解析、名字解析与类型/效应/QTT 检查占两者共同开销的绝大部分。
+- 目录 `check` 与单文件 `check` 耗时几乎一致（差约 0.007 s），目录扫描（`find | sort`）
+  开销很小；目录全量只是多了未被任何入口 import 的模块覆盖能力。
+- 小文件（`01_hello.vuna`）上两者都约 0.04 s，主要由隐式加载 Prelude 与前端解析决定，
+  codegen 增量可忽略。
+- 可通过 `./scripts/vn.py perf --only check` 复现 `check` 文件/目录场景。
+
 ## 复现方式
 
 ```console

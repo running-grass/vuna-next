@@ -679,6 +679,11 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 ./scripts/vn.py test --compiler seed/bin/vuna-seed
 ./scripts/vn.py test --jobs 4   # 指定并行测试 worker 数
 
+./seed/bin/vuna-seed check examples/hello.vuna
+./seed/bin/vuna-seed check packages/compiler --root packages/compiler
+./seed/bin/vuna-seed check tests/cases
+./seed/bin/vuna-seed run examples/hello.vuna
+
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.gen
 ./seed/bin/vuna-seed emit-c examples/hello.vuna -o /tmp/hello.gen
@@ -687,9 +692,17 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 
 自举编译器 CLI（`packages/compiler/apps/Main.vuna` 编译出来的 binary，默认构建到
 `seed/bin/vuna-seed`）：
+`check <file|dir> [--root dir] [--prelude path]`、
+`run <entry> [-- args...] [build options]`、
 `build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--runtime-obj path] [--cc cc] [--split N]`
 与 `emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`；从仓库根目录运行，
 默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
+`check` 是类似 lint 的文件级检查：单文件只检查该文件，目录递归扫描所有 `.vuna` 文件；
+不区分入口/包，不要求 `main` 或 `vuna.toml`，只跑了 load / resolve /
+类型效应 QTT 检查，不生成 C、不调用 `cc`。被 import 的依赖模块也会加载并一起检查，
+诊断按文件路径报告；成功时打印 `check ok: N file(s), M module(s)`。
+`run` 将入口编译到临时路径后执行，`--` 之后的参数原样传给程序并透传退出码，结束后
+清理临时产物。
 `build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接 `runtime/vn_rt.c`（若给出
 `--runtime-obj` 则改为链接该预编译对象）。
 默认 `--split 8` 启用粗粒度多编译单元输出：`emit-c` 将 `-o` 视为输出目录（生成

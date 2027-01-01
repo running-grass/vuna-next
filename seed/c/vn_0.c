@@ -9377,6 +9377,304 @@ vn_loop_done: ;
   rt_release(vn_la[0]);
   return vn_result;
 }
+Val fn_249_tyConToString(Val *env, Val *args) {
+  (void)env;
+  Val vn_la[2];
+  Val vn_result = 0;
+  vn_la[1] = rt_retain(args[1]);
+  vn_la[0] = rt_retain(args[0]);
+  args = vn_la;
+vn_loop_top: ;
+  {
+VN_OWN Val vn_t1886 = rt_retain(args[0]);
+VN_OWN Val vn_t1887 = rt_retain(args[1]);
+int vn_t1888 = 0;
+if (!vn_t1888) {
+VN_OWN Val v_773 = rt_retain(vn_t1886);
+VN_OWN Val v_774 = rt_retain(vn_t1887);
+vn_t1888 = 1;
+{
+{ VN_OWN Val v_775 = ({
+VN_OWN Val vn_t1889 = rt_retain(v_773);
+rt_call_top(fn_193_lastDottedSegment, 1, (Val[]){vn_t1889});
+});
+{ VN_OWN Val vn_tc = ({
+VN_OWN Val vn_t1890 = ({
+VN_OWN Val vn_t1892 = rt_retain(v_774);
+rt_array_length(vn_t1892);
+});
+VN_OWN Val vn_t1891 = rt_int((int64_t)0LL);
+rt_retain(vn_bool(rt_eq(vn_t1890, vn_t1891)));
+});
+if (rt_is_ctor(vn_tc, 2)) {
+vn_result = rt_retain(v_775);
+goto vn_loop_done;
+
+} else {
+{ VN_OWN Val v_776 = ({
+VN_OWN Val vn_t1893 = rt_retain(g_ctor_0);
+rt_array_new(vn_t1893);
+});
+{ VN_OWN Val v_777 = ({
+VN_OWN Val vn_t1894 = rt_retain(v_774);
+VN_OWN Val vn_t1895 = rt_int((int64_t)0LL);
+VN_OWN Val vn_t1896 = ({
+VN_OWN Val vn_t1897 = rt_retain(v_774);
+rt_array_length(vn_t1897);
+});
+VN_OWN Val vn_t1898 = rt_retain(v_776);
+rt_call_top(fn_250_tyArgStrings, 4, (Val[]){vn_t1894, vn_t1895, vn_t1896, vn_t1898});
+});
+vn_result = ({
+VN_OWN Val vn_t1899 = ({
+VN_OWN Val vn_t1901 = ({
+VN_OWN Val vn_t1903 = ({
+VN_OWN Val vn_t1905 = rt_str_new("(", 1);
+VN_OWN Val vn_t1906 = rt_retain(v_775);
+rt_str_concat(vn_t1905, vn_t1906);
+});
+VN_OWN Val vn_t1904 = rt_str_new(" ", 1);
+rt_str_concat(vn_t1903, vn_t1904);
+});
+VN_OWN Val vn_t1902 = ({
+VN_OWN Val vn_t1907 = ({
+VN_OWN Val vn_t1908 = rt_retain(v_776);
+VN_OWN Val vn_t1909 = rt_str_new(" ", 1);
+rt_call_top(fn_118_joinWith, 2, (Val[]){vn_t1908, vn_t1909});
+});
+rt_call_top(fn_109_cat, 1, (Val[]){vn_t1907});
+});
+rt_str_concat(vn_t1901, vn_t1902);
+});
+VN_OWN Val vn_t1900 = rt_str_new(")", 1);
+rt_str_concat(vn_t1899, vn_t1900);
+});
+goto vn_loop_done;
+
+}
+
+}
+
+}
+}
+
+}
+
+}
+
+}
+if (!vn_t1888) rt_match_fail();
+goto vn_loop_done;
+  }
+vn_loop_done: ;
+  rt_release(vn_la[1]);
+  rt_release(vn_la[0]);
+  return vn_result;
+}
+Val fn_250_tyArgStrings(Val *env, Val *args) {
+  (void)env;
+  Val vn_la[4];
+  Val vn_result = 0;
+  vn_la[3] = rt_retain(args[3]);
+  vn_la[2] = rt_retain(args[2]);
+  vn_la[1] = rt_retain(args[1]);
+  vn_la[0] = rt_retain(args[0]);
+  args = vn_la;
+vn_loop_top: ;
+  {
+VN_OWN Val vn_t1910 = rt_retain(args[0]);
+VN_OWN Val vn_t1911 = rt_retain(args[1]);
+VN_OWN Val vn_t1912 = rt_retain(args[2]);
+VN_OWN Val vn_t1913 = rt_retain(args[3]);
+int vn_t1914 = 0;
+if (!vn_t1914) {
+VN_OWN Val v_778 = rt_retain(vn_t1910);
+VN_OWN Val v_779 = rt_retain(vn_t1911);
+VN_OWN Val v_780 = rt_retain(vn_t1912);
+VN_OWN Val v_781 = rt_retain(vn_t1913);
+vn_t1914 = 1;
+{
+{ VN_OWN Val vn_tc = ({
+VN_OWN Val vn_t1915 = rt_retain(v_779);
+VN_OWN Val vn_t1916 = rt_retain(v_780);
+rt_retain(vn_bool(rt_ge(vn_t1915, vn_t1916)));
+});
+if (rt_is_ctor(vn_tc, 2)) {
+vn_result = rt_int((int64_t)0LL);
+goto vn_loop_done;
+
+} else {
+{ VN_OWN Val v_782 = ({
+VN_OWN Val vn_t1917 = rt_retain(v_781);
+VN_OWN Val vn_t1918 = ({
+VN_OWN Val vn_t1919 = ({
+VN_OWN Val vn_t1920 = rt_retain(v_778);
+VN_OWN Val vn_t1921 = rt_retain(v_779);
+rt_array_get(vn_t1920, vn_t1921);
+});
+rt_call_top(fn_247_tyToString, 1, (Val[]){vn_t1919});
+});
+(rt_array_push(vn_t1917, vn_t1918), rt_retain(g_ctor_0));
+});
+Val vn_ta_0 = rt_retain(v_778);
+Val vn_ta_1 = ({
+VN_OWN Val vn_t1922 = rt_retain(v_779);
+VN_OWN Val vn_t1923 = rt_int((int64_t)1LL);
+rt_add(vn_t1922, vn_t1923);
+});
+Val vn_ta_2 = rt_retain(v_780);
+Val vn_ta_3 = rt_retain(v_781);
+rt_release(vn_la[0]); vn_la[0] = vn_ta_0;
+rt_release(vn_la[1]); vn_la[1] = vn_ta_1;
+rt_release(vn_la[2]); vn_la[2] = vn_ta_2;
+rt_release(vn_la[3]); vn_la[3] = vn_ta_3;
+goto vn_loop_top;
+
+}
+
+}
+}
+
+}
+
+}
+if (!vn_t1914) rt_match_fail();
+goto vn_loop_done;
+  }
+vn_loop_done: ;
+  rt_release(vn_la[3]);
+  rt_release(vn_la[2]);
+  rt_release(vn_la[1]);
+  rt_release(vn_la[0]);
+  return vn_result;
+}
+Val fn_251_tyFunToString(Val *env, Val *args) {
+  (void)env;
+  Val vn_la[1];
+  Val vn_result = 0;
+  vn_la[0] = rt_retain(args[0]);
+  args = vn_la;
+vn_loop_top: ;
+  {
+VN_OWN Val vn_t1924 = rt_retain(args[0]);
+int vn_t1925 = 0;
+if (!vn_t1925) {
+VN_OWN Val v_783 = rt_retain(vn_t1924);
+vn_t1925 = 1;
+{
+{ VN_OWN Val v_784 = ({
+VN_OWN Val vn_t1926 = rt_retain(v_783);
+VN_OWN Val vn_t1927 = rt_int((int64_t)1LL);
+rt_array_get(vn_t1926, vn_t1927);
+});
+{ VN_OWN Val v_785 = ({
+VN_OWN Val vn_t1928 = rt_retain(v_783);
+VN_OWN Val vn_t1929 = rt_int((int64_t)2LL);
+rt_array_get(vn_t1928, vn_t1929);
+});
+{ VN_OWN Val v_786 = ({
+VN_OWN Val vn_t1930 = rt_retain(v_784);
+rt_call_top(fn_246_tyResolve, 1, (Val[]){vn_t1930});
+});
+{ VN_OWN Val v_787 = ({
+VN_OWN Val vn_t1931 = rt_retain(v_784);
+rt_call_top(fn_247_tyToString, 1, (Val[]){vn_t1931});
+});
+{ VN_OWN Val v_788 = ({
+VN_OWN Val vn_c = ({
+VN_OWN Val vn_t1932 = ({
+VN_OWN Val vn_t1934 = rt_retain(v_786);
+rt_call_top(fn_220_tyKind, 1, (Val[]){vn_t1934});
+});
+VN_OWN Val vn_t1933 = rt_retain(g_ctor_98);
+rt_retain(vn_bool(rt_eq(vn_t1932, vn_t1933)));
+});
+rt_is_ctor(vn_c, 2) ? (({
+VN_OWN Val vn_t1935 = ({
+VN_OWN Val vn_t1937 = rt_str_new("(", 1);
+VN_OWN Val vn_t1938 = rt_retain(v_787);
+rt_str_concat(vn_t1937, vn_t1938);
+});
+VN_OWN Val vn_t1936 = rt_str_new(")", 1);
+rt_str_concat(vn_t1935, vn_t1936);
+})) : (rt_retain(v_787));
+});
+{ VN_OWN Val v_789 = ({
+VN_OWN Val vn_t1939 = ({
+VN_OWN Val vn_t1940 = rt_retain(v_783);
+VN_OWN Val vn_t1941 = rt_int((int64_t)3LL);
+rt_array_get(vn_t1940, vn_t1941);
+});
+rt_call_top(fn_252_tyRowToString, 1, (Val[]){vn_t1939});
+});
+{ VN_OWN Val vn_tc = ({
+VN_OWN Val vn_t1942 = rt_retain(v_789);
+VN_OWN Val vn_t1943 = rt_str_new("", 0);
+rt_retain(vn_bool(rt_eq(vn_t1942, vn_t1943)));
+});
+if (rt_is_ctor(vn_tc, 2)) {
+vn_result = ({
+VN_OWN Val vn_t1944 = ({
+VN_OWN Val vn_t1946 = rt_retain(v_788);
+VN_OWN Val vn_t1947 = rt_str_new(" -> ", 4);
+rt_str_concat(vn_t1946, vn_t1947);
+});
+VN_OWN Val vn_t1945 = ({
+VN_OWN Val vn_t1948 = rt_retain(v_785);
+rt_call_top(fn_247_tyToString, 1, (Val[]){vn_t1948});
+});
+rt_str_concat(vn_t1944, vn_t1945);
+});
+goto vn_loop_done;
+
+} else {
+vn_result = ({
+VN_OWN Val vn_t1949 = ({
+VN_OWN Val vn_t1951 = ({
+VN_OWN Val vn_t1953 = ({
+VN_OWN Val vn_t1955 = rt_retain(v_788);
+VN_OWN Val vn_t1956 = rt_str_new(" ->{", 4);
+rt_str_concat(vn_t1955, vn_t1956);
+});
+VN_OWN Val vn_t1954 = rt_retain(v_789);
+rt_str_concat(vn_t1953, vn_t1954);
+});
+VN_OWN Val vn_t1952 = rt_str_new("} ", 2);
+rt_str_concat(vn_t1951, vn_t1952);
+});
+VN_OWN Val vn_t1950 = ({
+VN_OWN Val vn_t1957 = rt_retain(v_785);
+rt_call_top(fn_247_tyToString, 1, (Val[]){vn_t1957});
+});
+rt_str_concat(vn_t1949, vn_t1950);
+});
+goto vn_loop_done;
+
+}
+}
+
+}
+
+}
+
+}
+
+}
+
+}
+
+}
+
+}
+
+}
+if (!vn_t1925) rt_match_fail();
+goto vn_loop_done;
+  }
+vn_loop_done: ;
+  rt_release(vn_la[0]);
+  return vn_result;
+}
 
 static void vn_init(void) {
   g_ctor_0 = rt_alloc_adt(0, 0, NULL);
@@ -9661,7 +9959,7 @@ int main(int argc, char **argv) {
   rt_set_args(argc, argv);
   vn_init();
   VN_OWN Val vn_marg = rt_retain(g_ctor_0);
-  Val vn_main_res = rt_call_top(fn_1180_main, 1, &vn_marg);
+  Val vn_main_res = rt_call_top(fn_1202_main, 1, &vn_marg);
   rt_release(vn_main_res);
   return 0;
 }

@@ -1,6 +1,6 @@
 """Measure self-host compiler performance (time + peak RSS via fork/exec/wait4).
 
-Usage: ./scripts/vn.py perf [--runs N] [--only emit|build|tests|selfhost|size]
+Usage: ./scripts/vn.py perf [--runs N] [--only check|emit|build|tests|selfhost|size]
 """
 from __future__ import annotations
 
@@ -54,6 +54,24 @@ def measure(name: str, cmd, runs: int) -> None:
 def measure_perf(runs: int = 3, only: str | None = None) -> int:
     def want(k: str) -> bool:
         return only is None or only == k
+
+    if want("check"):
+        def check_file_cmd(i: int) -> list[str]:
+            return [
+                SEED, "check", COMPILER_MAIN_REL,
+                "--root", COMPILER_ROOT_REL,
+                "--prelude", PRELUDE_REL,
+            ]
+
+        def check_dir_cmd(i: int) -> list[str]:
+            return [
+                SEED, "check", COMPILER_ROOT_REL,
+                "--root", COMPILER_ROOT_REL,
+                "--prelude", PRELUDE_REL,
+            ]
+
+        measure("check compiler (file, full import closure)", check_file_cmd, runs)
+        measure("check compiler (directory, all .vuna)", check_dir_cmd, runs)
 
     if want("emit"):
         def emit_cmd(i: int) -> list[str]:

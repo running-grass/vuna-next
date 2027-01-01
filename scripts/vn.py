@@ -52,7 +52,7 @@ def make_parser() -> argparse.ArgumentParser:
     perf_parser = sub.add_parser("perf", help="measure performance and size")
     perf_parser.add_argument("--runs", type=int, default=3)
     perf_parser.add_argument(
-        "--only", choices=["emit", "build", "tests", "selfhost", "size"], default=None
+        "--only", choices=["check", "emit", "build", "tests", "selfhost", "size"], default=None
     )
     return parser
 

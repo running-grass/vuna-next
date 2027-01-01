@@ -47,6 +47,10 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 ./scripts/vn.py test             # 自动构建 seed 并跑测试（预编译 runtime、默认并行）
 ./scripts/vn.py update-seed      # 源码改动后重生成并提交 seed/c 8 组切片
 
+./seed/bin/vuna-seed check examples/hello.vuna
+./seed/bin/vuna-seed check packages/compiler --root packages/compiler
+./seed/bin/vuna-seed run examples/hello.vuna
+
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
 /tmp/hello
 ```

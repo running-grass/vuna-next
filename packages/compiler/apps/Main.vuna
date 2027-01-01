@@ -38,38 +38,46 @@ export compileToSplitDir dir entry root prelude =
 export optGet opts key def = if mapHas opts key then mapGet opts key 0 else def
 
 export parseCliArgs i n opts entryBox =
-  if i >= n then 0
+  parseCliArgsUntil i n n opts entryBox
+
+export parseCliArgsUntil i stop n opts entryBox =
+  if i >= stop then 0
   else
     let arg = argAt i in
     if arg == "-o" || arg == "--out" then
       let _ = mapSet opts "out" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--emit-c" then
       let _ = mapSet opts "emitC" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--root" then
       let _ = mapSet opts "root" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--prelude" then
       let _ = mapSet opts "prelude" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--runtime" then
       let _ = mapSet opts "runtime" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--runtime-obj" then
       let _ = mapSet opts "runtimeObj" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--cc" then
       let _ = mapSet opts "cc" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if arg == "--split" then
       let _ = mapSet opts "split" (argAt (i + 1)) in
-      parseCliArgs (i + 2) n opts entryBox
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if stringStartsWith arg "--" == 1 then
       fail ("unknown option: " ++ arg)
     else
       let _ = arraySet entryBox 0 arg in
-      parseCliArgs (i + 1) n opts entryBox
+      parseCliArgsUntil (i + 1) stop n opts entryBox
+
+export findDoubleDash i n =
+  if i >= n then n
+  else if argAt i == "--" then i
+  else findDoubleDash (i + 1) n
 
 export splitLaunchJobs arr genDir runtime cc i n =
   if i >= n then 0
@@ -148,20 +156,200 @@ export doEmitC opts entry =
     let cSource = compileToC entry root prelude in
     writeFile outPath cSource
 
+-- ---------------------------------------------------------------
+-- check / run helpers
+-- ---------------------------------------------------------------
+
+export shellQuote s =
+  let out = arrayNew () in
+  let _ = arrayPush out "'" in
+  let _ = shellQuoteGo s 0 (strLength s) out in
+  let _ = arrayPush out "'" in
+  cat out
+
+export shellQuoteGo s i n out =
+  if i >= n then 0
+  else
+    let ch = strAt s i in
+    let piece = if ch == 39 then "'\\''" else strFromCode ch in
+    let _ = arrayPush out piece in
+    shellQuoteGo s (i + 1) n out
+
+export splitOnChar s sep =
+  let out = arrayNew () in
+  let _ = splitOnCharGo s sep 0 0 (strLength s) out in
+  out
+
+export splitOnCharGo s sep start i n out =
+  if i >= n then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) s) else 0 in
+    0
+  else if strAt s i == sep then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) s) else 0 in
+    splitOnCharGo s sep (i + 1) (i + 1) n out
+  else
+    splitOnCharGo s sep start (i + 1) n out
+
+export absNormPath p =
+  let cwd = getEnv "PWD" in
+  let base = if strLength cwd == 0 then "." else cwd in
+  let full = if strLength p > 0 && strAt p 0 == 47 then p else base ++ "/" ++ p in
+  let segs = splitOnChar full 47 in
+  let stack = arrayNew () in
+  let depth = normAbsSegs segs stack 0 (arrayLength segs) 0 in
+  let out = arrayNew () in
+  let _ = arrayPush out "/" in
+  let _ = normJoinSegs stack 0 depth out in
+  cat out
+
+export normAbsSegs segs stack i n depth =
+  if i >= n then depth
+  else
+    let seg = arrayGet segs i in
+    if seg == "" || seg == "." then
+      normAbsSegs segs stack (i + 1) n depth
+    else if seg == ".." then
+      normAbsSegs segs stack (i + 1) n (if depth > 0 then depth - 1 else 0)
+    else
+      let _ = if depth < arrayLength stack then arraySet stack depth seg else arrayPush stack seg in
+      normAbsSegs segs stack (i + 1) n (depth + 1)
+
+export normJoinSegs stack i depth out =
+  if i >= depth then 0
+  else
+    let _ = if i > 0 then arrayPush out "/" else 0 in
+    let _ = arrayPush out (arrayGet stack i) in
+    normJoinSegs stack (i + 1) depth out
+
+export relativeTo root file =
+  let r = absNormPath root in
+  let f = absNormPath file in
+  let prefix = if r == "/" then "/" else r ++ "/" in
+  if f == r then ""
+  else if stringStartsWith f prefix == 1 then
+    strSubstring (strLength prefix) (strLength f - strLength prefix) f
+  else f
+
+export stripVunaExt p =
+  let n = strLength p in
+  if n >= 5 then
+    if strSubstring (n - 5) 5 p == ".vuna" then strSubstring 0 (n - 5) p else p
+  else p
+
+export dotsFromRel p =
+  let s = stripVunaExt p in
+  let out = arrayNew () in
+  let _ = dotsFromRelGo s 0 (strLength s) out in
+  cat out
+
+export dotsFromRelGo s i n out =
+  if i >= n then 0
+  else
+    let ch = strAt s i in
+    let piece = if ch == 47 then "." else strFromCode ch in
+    let _ = arrayPush out piece in
+    dotsFromRelGo s (i + 1) n out
+
+export moduleNameForTarget root preludeAbs fileAbs fallback =
+  let abs = absNormPath fileAbs in
+  if abs == preludeAbs then "Prelude"
+  else
+    let rel = relativeTo root fileAbs in
+    if stringStartsWith rel "lib/" == 1 then
+      dotsFromRel (strSubstring 4 (strLength rel - 4) rel)
+    else if stringStartsWith rel "apps/" == 1 then
+      "Apps." ++ dotsFromRel (strSubstring 5 (strLength rel - 5) rel)
+    else fallback
+
+export findVunaFiles dirAbs =
+  let stamp = strFromInt (now) in
+  let tmp = "/tmp/vn-check-files-" ++ stamp ++ ".txt" in
+  let cmd = "find " ++ shellQuote dirAbs ++ " -type f -name '*.vuna' | LC_ALL=C sort > " ++ shellQuote tmp in
+  let rc = system cmd in
+  let _ = if rc != 0 then fail ("check: cannot scan directory: " ++ dirAbs) else 0 in
+  let text = readFile tmp in
+  let _ = removeFile tmp in
+  if strLength text == 0 then arrayNew () else splitOnChar text 10
+
+export loadCheckTarget root preludeAbs file fallback =
+  let name = moduleNameForTarget root preludeAbs file fallback in
+  loadModule name file
+
+export loadCheckFiles root preludeAbs files i n =
+  if i >= n then 0
+  else
+    let f = arrayGet files i in
+    let fallback = "__Check" ++ strFromInt i in
+    let _ = loadCheckTarget root preludeAbs f fallback in
+    loadCheckFiles root preludeAbs files (i + 1) n
+
+export checkDirectory root preludeAbs dirAbs =
+  let files = findVunaFiles dirAbs in
+  let n = arrayLength files in
+  let _ = loadCheckFiles root preludeAbs files 0 n in
+  n
+
+export doCheck opts path =
+  let root = optGet opts "root" "." in
+  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let preludeAbs = absNormPath prelude in
+  let _ = setProjectPaths root prelude "__Check" in
+  let _ = loadModule "Prelude" prelude in
+  let targets =
+    if system ("test -d " ++ shellQuote path) == 0 then
+      checkDirectory root preludeAbs (absNormPath path)
+    else if system ("test -f " ++ shellQuote path) == 0 then
+      let _ = loadCheckTarget root preludeAbs path "__Check0" in
+      1
+    else
+      fail ("check: no such file or directory: " ++ path)
+  in
+  let _ = resolveAllModules 0 (arrayLength gLoadOrder) in
+  let _ = println ("check ok: " ++ strFromInt targets ++ " file(s), " ++ strFromInt (arrayLength gLoadOrder) ++ " module(s)") in
+  0
+
+export shellArgsFrom i n =
+  let out = arrayNew () in
+  let _ = shellArgsFromGo i n out in
+  cat out
+
+export shellArgsFromGo i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (shellQuote (argAt i)) in
+    let _ = arrayPush out " " in
+    shellArgsFromGo (i + 1) n out
+
+export doRun opts entry sep n =
+  let outPath = "/tmp/vuna-run-" ++ strFromInt (now) in
+  let emitC = optGet opts "emitC" "" in
+  let genDir = if emitC != "" then emitC else outPath ++ ".gen" in
+  let _ = mapSet opts "out" outPath in
+  let _ = doBuild opts entry in
+  let args = shellArgsFrom (sep + 1) n in
+  let cmd = shellQuote outPath ++ (if args == "" then "" else " " ++ args) in
+  let rc = system cmd in
+  let _ = system ("rm -rf " ++ shellQuote genDir ++ " " ++ shellQuote outPath ++ " " ++ shellQuote (outPath ++ ".gen.c")) in
+  let _ = if rc != 0 then exit rc else 0 in
+  0
+
 export main () =
   let n = argCount () in
-  let _ = if n < 1 then fail "usage: vunac build <entry> -o <out> [--emit-c path] [--root dir]" else 0 in
+  let _ = if n < 1 then fail "usage: vuna <check|emit-c|build|run> <path> [options]" else 0 in
   let cmd = argAt 0 in
   let opts = mapNew () in
   let entryBox = arrayNew () in
   let _ = arrayPush entryBox "" in
-  let _ = parseCliArgs 1 n opts entryBox in
+  let sep = if cmd == "run" then findDoubleDash 1 n else n in
+  let _ = parseCliArgsUntil 1 sep n opts entryBox in
   let entry = arrayGet entryBox 0 in
   let _ = if entry == "" then fail "missing entry file" else 0 in
   let splitCount = strToInt (optGet opts "split" "8") in
   let _ = if splitCount < 0 then fail "--split requires a non-negative integer" else 0 in
   let _ = setSplitN splitCount in
-  if cmd == "build" then doBuild opts entry
+  if cmd == "check" then doCheck opts entry
+  else if cmd == "run" then doRun opts entry sep n
+  else if cmd == "build" then doBuild opts entry
   else if cmd == "emit-c" then doEmitC opts entry
   else fail ("unknown command: " ++ cmd)
 
