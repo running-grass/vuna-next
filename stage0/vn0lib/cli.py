@@ -40,7 +40,7 @@ def compile_program(entry: str, out: str, prelude: str | None = None,
         out_path = Path(out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
-            cc_bin, "-O1", "-std=gnu11", "-w",
+            cc_bin, "-O2", "-std=gnu11", "-w",
             "-I", str(rt),
             str(gen_c), str(rt / "vn_rt.c"),
             "-o", str(out_path),

@@ -37,6 +37,7 @@ Val rt_str_new(const char *data, size_t len);
 int rt_is_str(Val v);
 Val rt_str_concat(Val a, Val b);
 Val rt_str_concat_many(uint32_t n, Val *parts);
+Val rt_str_concat_arr(Val arr);
 int rt_str_eq(Val a, Val b);
 int rt_str_eq_cstr(Val a, const char *s, size_t len);
 Val rt_str_of_val(Val v);
@@ -92,6 +93,7 @@ void rt_map_set(Val m, Val k, Val v);
 Val rt_map_get(Val m, Val k, Val def);
 int rt_map_has(Val m, Val k);
 void rt_map_remove(Val m, Val k);
+Val rt_map_keys(Val m);
 
 /* Errors */
 void rt_panic(const char *msg);

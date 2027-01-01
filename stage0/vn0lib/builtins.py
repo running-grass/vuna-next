@@ -28,6 +28,7 @@ BUILTINS_LIST = [
     _b("strToInt", 1, "int", "rt_str_to_int"),
     _b("strFromCode", 1, "str", "rt_str_from_code"),
     _b("strConcat", 2, "str", "rt_str_concat"),
+    _b("strConcatArray", 1, "str", "rt_str_concat_arr"),
     _b("strEq", 2, "bool", "rt_str_eq"),
 
     _b("print", 1, "unit", "rt_print"),
@@ -54,6 +55,7 @@ BUILTINS_LIST = [
     _b("mapGet", 3, "any", "rt_map_get"),
     _b("mapHas", 2, "bool", "rt_map_has"),
     _b("mapRemove", 2, "unit", "rt_map_remove"),
+    _b("mapKeys", 1, "arr", "rt_map_keys"),
 
     _b("firstOf", 1, "any", "rt_first"),
     _b("secondOf", 1, "any", "rt_second"),

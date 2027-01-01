@@ -8,9 +8,16 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 完整 QTT、依赖类型、效应 handler 与内存管理；这些在自举之后按路线图
 （B2–B6）在 vuna-next 里逐步实现。
 
+**B1 已完成自举**：`bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的
+完整编译器（词法 / 语法 / 加载 / 名字解析 / C 代码生成 / CLI），能编译
+Bootstrap 子集并能编译自身；与 stage0 行为等价（`tests/run.py` 全部用例在
+stage0 与 seed 编译器下都通过）。
+
 **不使用 `bootstrap.lock`**：自举产物以生成的 C 形式存放在 `seed/c/` 并提交到
-git；每轮迭代直接更新 `seed/c/` 下的 C，再由 `cc` 编译得到 seed 二进制，
-以便快速自举迭代。当前 B0 还没有自举编译器源码，`seed/c/` 先占位约定。
+git；每轮迭代直接用 seed 编译器把当前源码重新生成 C 更新 `seed/c/`，再由 `cc`
+编译得到 seed 二进制，以便快速自举迭代。B1 的自举链固定点在**生成的 C**
+上（stage0 → seed1 → seed2 生成 C 一致）；verification 见脚本
+`scripts/check-selfhost.sh`。
 
 ## 目录
 
@@ -18,10 +25,13 @@ git；每轮迭代直接更新 `seed/c/` 下的 C，再由 `cc` 编译得到 see
 stage0/vn0             Python 入口脚本（stage0 编译器 CLI）
 stage0/vn0lib/         词法 / 语法 / 名字解析 / C 代码生成 / CLI / builtins 表
 stage0/runtime/        最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
+bootstrap/             自举编译器源码（apps/Main.vuna，Bootstrap 子集）
 prelude/Prelude.vuna   隐式导入的 Prelude（Unit / Bool / Maybe / List / Result 等）
 examples/              hello 等示例
-tests/                 测试用例与 tests/run.py
-seed/c/                自举 C 产物目录（B1 起提交生成的 C）
+tests/                 测试用例与 tests/run.py（支持 --compiler 测 seed）
+seed/c/vuna-seed.c     当前自举编译器生成的 C（提交进 git，替代 bootstrap.lock）
+seed/bin/              本地编译出的 seed 二进制（gitignore）
+scripts/               build-seed.sh / update-seed.sh / check-selfhost.sh
 ```
 
 ## 流水线
@@ -123,6 +133,7 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 | `strToInt` | `String` | `Int` | 非法输入 panic |
 | `strFromCode` | `Int` | `String` | 0..255 单字节字符串 |
 | `strConcat` | `String, String` | `String` | 同 `++` |
+| `strConcatArray` | `Array` | `String` | 依次拼接数组中的字符串 |
 | `strEq` | `String, String` | `Bool` | |
 | `print` / `println` | `String` | `Unit` | stdout |
 | `eprint` / `eprintln` | `String` | `Unit` | stderr |
@@ -143,6 +154,7 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 | `mapGet` | `Map, String, a` | `a` | 缺失返回默认值 |
 | `mapHas` | `Map, String` | `Bool` | |
 | `mapRemove` | `Map, String` | `Unit` | |
+| `mapKeys` | `Map` | `Array` | 返回当前所有键（无序） |
 | `firstOf` / `secondOf` | `(a, b)` | `a` / `b` | 元组投影 |
 
 `Array` / `Map` 是 B0 为写编译器提供的可变原语，按线性/不共享的纪律使用；
@@ -167,10 +179,21 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 ./stage0/vn0 build examples/hello.vuna -o /tmp/hello --emit-c /tmp/hello.c
 ./stage0/vn0 emit-c examples/hello.vuna -o /tmp/hello.c
 python3 tests/run.py
+python3 tests/run.py --compiler seed/bin/vuna-seed
+
+./scripts/build-seed.sh      # 从 seed/c/vuna-seed.c 编译 seed 二进制
+./scripts/update-seed.sh     # 用 seed 重生成并更新 seed/c/vuna-seed.c（校验 C 固定点）
+./scripts/check-selfhost.sh  # 自举：C 固定点 + seed 跑全部测试
 ```
 
-`build` 生成临时 C 并调用 `cc -O1 -std=gnu11` 链接 `stage0/runtime/vn_rt.c`。
-可用 `--prelude PATH` 覆盖 Prelude 路径，`--cc` 或环境变量 `CC` 覆盖编译器。
+stage0 `build` 生成临时 C 并调用 `cc -O2 -std=gnu11` 链接
+`stage0/runtime/vn_rt.c`。可用 `--prelude PATH` 覆盖 Prelude 路径，`--cc` 或
+环境变量 `CC` 覆盖编译器。
+
+自举编译器 CLI（`seed/bin/vuna-seed`）：
+`build <entry> -o <out> [--emit-c path] [--root dir] [--prelude path] [--runtime dir] [--cc cc]`
+与 `emit-c <entry> [-o path] [--root dir] [--prelude path]`；从仓库根目录运行，
+默认 `prelude/Prelude.vuna` 与 `stage0/runtime`，模块从 `<root>/lib/...` 读取。
 
 ## B0 已知边界
 
@@ -185,8 +208,8 @@ python3 tests/run.py
 
 | 阶段 | 内容 |
 |---|---|
-| B1 | 用 Bootstrap 子集重写同一编译器，自举；生成的 C 提交到 `seed/c/`，行为等价即可 |
-| B2 | 自举后实现真实类型检查（ADT / 穷尽匹配 / 泛型） |
+| B1（已完成） | 用 Bootstrap 子集重写编译器（`bootstrap/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/vuna-seed.c`，与 stage0 行为等价 |
+| B2（下一步） | 自举后实现真实类型检查（ADT / 穷尽匹配 / 泛型） |
 | B3 | Koka 式效应系统：行多态、效应声明、handler、一次性续延 |
 | B4 | Idris2 式 QTT + 依赖类型：多重量、Pi、归纳族、擦除、覆盖/终止检查 |
 | B5 | 无 GC 内存：QTT 线性所有权 + Perceus RC |

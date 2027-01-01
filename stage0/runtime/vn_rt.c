@@ -55,6 +55,8 @@ typedef struct {
     uint32_t cap;
 } Obj;
 
+typedef struct ArrObj ArrObj;
+
 static Obj *as_obj(Val v, const char *what) {
     if (v == 0 || (v & 1)) rt_panic(what);
     return (Obj *)v;
@@ -610,10 +612,10 @@ Val rt_arg_at(Val i) {
 /* Mutable arrays                                                     */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
+struct ArrObj {
     Obj h;
     Val *data;
-} ArrObj;
+};
 
 Val rt_array_new(Val unit) {
     (void)unit;
@@ -656,6 +658,25 @@ void rt_array_set(Val arr, Val i, Val x) {
 Val rt_array_length(Val arr) {
     ArrObj *a = as_arr(arr);
     return rt_int((int64_t)a->h.len);
+}
+
+Val rt_str_concat_arr(Val arr) {
+    if (arr == 0 || (arr & 1) || ((Obj *)arr)->kind != K_ARR) rt_panic("strConcatArray expects Array");
+    ArrObj *a = (ArrObj *)arr;
+    size_t total = 0;
+    for (uint32_t i = 0; i < a->h.len; i++) total += as_str(a->data[i])->h.len;
+    StrObj *o = (StrObj *)xmalloc(sizeof(StrObj) + total + 1);
+    o->h.kind = K_STR;
+    o->h.tag = 0;
+    o->h.len = (uint32_t)total;
+    size_t at = 0;
+    for (uint32_t i = 0; i < a->h.len; i++) {
+        StrObj *p = as_str(a->data[i]);
+        if (p->h.len) memcpy(o->data + at, p->data, p->h.len);
+        at += p->h.len;
+    }
+    o->data[total] = '\0';
+    return (Val)o;
 }
 
 /* ------------------------------------------------------------------ */
@@ -784,4 +805,16 @@ void rt_map_remove(Val mval, Val k) {
         m->vals[slot] = 0;
         m->len--;
     }
+}
+
+Val rt_map_keys(Val mval) {
+    MapObj *m = as_map(mval);
+    Val arr = rt_array_new(rt_int(0));
+    for (size_t i = 0; i < m->cap; i++) {
+        Val k = m->keys[i];
+        if (k != MAP_EMPTY && k != MAP_TOMB) {
+            rt_array_push(arr, k);
+        }
+    }
+    return arr;
 }

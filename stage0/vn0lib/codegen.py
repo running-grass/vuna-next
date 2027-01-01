@@ -370,6 +370,11 @@ class Codegen:
             return (f"({{ Val vn_c = {cond};\n"
                     f"rt_is_ctor(vn_c, {self.true_id}) ? ({t}) : ({f});\n}})")
         if isinstance(e, RCase):
+            if len(e.alts) == 1 and isinstance(e.alts[0][0], RPatWild):
+                scrut = self.emit_expr(e.scrut, env)
+                t = self.fresh_tmp()
+                body = self.emit_expr(e.alts[0][1], env)
+                return f"({{ Val {t} = {scrut};\n{body};\n}})"
             return self.emit_match([self.emit_expr(e.scrut, env)],
                                    [([p], b) for p, b in e.alts], env)
         if isinstance(e, RLam):

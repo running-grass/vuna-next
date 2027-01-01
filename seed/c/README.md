@@ -1,10 +1,13 @@
 # seed/c
 
-自举 C 产物目录。
+自举 C 产物目录（不使用 `bootstrap.lock`）。
 
-- 本仓库**不使用 `bootstrap.lock`**；自举更新迭代直接以生成的 C 文件进行。
-- 每次修改编译器后，把当前引导产物对应的生成 C 更新到这里并提交到 git，
-  由 `cc` 直接编译（配合 `stage0/runtime/vn_rt.c`）得到下一版 seed 二进制，
-  避免依赖固定二进制锚点带来的慢迭代。
-- B0 阶段还没有用 Bootstrap vuna 写出的编译器，因此本目录暂只有约定说明；
-  B1 完成自举后，生成的 C（以及后续每轮迭代更新）都放在这里。
+- `vuna-seed.c`：当前自举编译器源码 `bootstrap/apps/Main.vuna` 生成的 C，
+  直接提交到 git。
+- 构建 seed 二进制：`scripts/build-seed.sh`
+  （`cc -O2` 编译 `vuna-seed.c` + `stage0/runtime/vn_rt.c` → `seed/bin/vuna-seed`）。
+- 修改编译器源码后更新生成的 C：`scripts/update-seed.sh`
+  （用当前 seed 编译源码，重新生成 C 并校验 C 固定点；B1 已满足
+  stage0 → seed1 → seed2 生成 C 一致）。
+- 完整自举检查：`scripts/check-selfhost.sh`
+  （C 固定点 + seed1/seed2 跑全部测试）。

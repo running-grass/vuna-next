@@ -699,12 +699,28 @@ class Parser:
                 self.skip_newlines()
             self.advance()  # DEDENT
             self.expect_kw("in")
-            body = self.parse_branch()
+            body = self.parse_let_body()
         else:
             bindings.append(self.parse_let_binding(block=False))
+            self.skip_newlines()
             self.expect_kw("in")
-            body = self.parse_branch()
+            body = self.parse_let_body()
         return ELet(bindings=bindings, body=body, line=t.line, col=t.col)
+
+    def parse_let_body(self) -> Expr:
+        if self.cur().kind == "NEWLINE":
+            self.advance()
+            if self.cur().kind == "INDENT":
+                self.advance()
+                self.line_broken = False
+                e = self.parse_expr()
+                self.skip_newlines()
+                if self.cur().kind != "DEDENT":
+                    self.error(f"expected end of indented block, got {self.describe(self.cur())}")
+                self.advance()
+                return e
+            return self.parse_expr_start()
+        return self.parse_expr_start()
 
     def parse_let_binding(self, block: bool) -> LetBinding:
         pats: list[Pat] = []

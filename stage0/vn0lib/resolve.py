@@ -675,9 +675,10 @@ class Resolver:
             rest = self.resolve_let(bindings, idx + 1, body_ast, rest_scope)
             return RLet(id=vid, rhs=rhs, body=rest)
         if isinstance(b.pat, PWild):
+            vid = self.fresh_var()
             rhs = self.resolve_expr(b.expr, scope)
             rest = self.resolve_let(bindings, idx + 1, body_ast, scope)
-            return RCase(rhs, [(RPatWild(), rest)])
+            return RLet(id=vid, rhs=rhs, body=rest)
         rhs = self.resolve_expr(b.expr, scope)
         bind_map: dict[str, int] = {}
         rpat = self.resolve_pat(b.pat, bind_map)

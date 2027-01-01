@@ -1,0 +1,3627 @@
+-- | vuna-next Bootstrap compiler (B1, self-hosted).
+-- Written in the Bootstrap vuna subset itself: records + builtins + recursion.
+
+-- Token kinds
+tkIdent = 1
+tkIntLit = 2
+tkStringLit = 3
+tkSym = 4
+tkNewline = 5
+tkIndent = 6
+tkDedent = 7
+tkEof = 8
+
+-- Surface expression kinds
+eInt = 10
+eString = 11
+eVar = 12
+eApp = 13
+eLam = 14
+eLet = 15
+eIf = 16
+eCase = 17
+eRecord = 18
+eRecordUpdate = 19
+eProj = 20
+eTuple = 21
+eUnit = 22
+eList = 23
+eCons = 24
+eBinOp = 25
+eUnary = 26
+
+-- Pattern kinds
+pWild = 30
+pVar = 31
+pInt = 32
+pString = 33
+pCon = 34
+pTuple = 35
+pList = 36
+pCons = 37
+pRecord = 38
+pAs = 39
+pUnit = 40
+
+-- Declaration kinds
+dImport = 50
+dData = 51
+dRecord = 52
+dSig = 53
+dClause = 54
+
+-- Export entry kinds
+ekValue = 1
+ekCtor = 2
+ekType = 3
+
+-- Builtin result kinds
+rbInt = 1
+rbStr = 2
+rbBool = 3
+rbUnit = 4
+rbAny = 5
+
+-- Resolved expression kinds
+rInt = 100
+rString = 101
+rInterp = 102
+rVar = 103
+rTopFn = 104
+rTopVal = 105
+rConRef = 106
+rBuiltin = 107
+rApp = 108
+rLam = 109
+rLet = 110
+rIf = 111
+rCase = 112
+rRecord = 113
+rRecordUpdate = 114
+rProj = 115
+rTuple = 116
+rBinOp = 117
+rUnOp = 118
+rArg = 119
+
+-- ---------------------------------------------------------------
+-- Small helpers
+-- ---------------------------------------------------------------
+
+fail msg =
+  let _ = eprintln ("vuna-next compiler error: " ++ msg)
+  in exit 1
+
+cat arr = strConcatArray arr
+
+arrayEnsureSet arr idx val =
+  if idx < arrayLength arr then
+    arraySet arr idx val
+  else
+    let _ = arrayPush arr 0 in
+    arrayEnsureSet arr idx val
+
+arrayEnsureGet arr idx def =
+  if idx < arrayLength arr then arrayGet arr idx else def
+
+arrayCopy arr =
+  let out = arrayNew () in
+  let _ = arrayCopyGo arr 0 (arrayLength arr) out in
+  out
+
+arrayCopyGo arr i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet arr i) in
+    arrayCopyGo arr (i + 1) n out
+
+arrayReverse arr =
+  let out = arrayNew () in
+  let _ = arrayReverseGo arr (arrayLength arr - 1) out in
+  out
+
+arrayReverseGo arr i out =
+  if i < 0 then 0
+  else
+    let _ = arrayPush out (arrayGet arr i) in
+    arrayReverseGo arr (i - 1) out
+
+arrayHasStr arr s =
+  arrayHasStrGo arr s 0 (arrayLength arr)
+
+arrayHasStrGo arr s i n =
+  if i >= n then 0
+  else if arrayGet arr i == s then 1
+  else arrayHasStrGo arr s (i + 1) n
+
+joinWith arr sep =
+  let out = arrayNew () in
+  let _ = joinWithGo arr sep 0 (arrayLength arr) out in
+  out
+
+joinWithGo arr sep i n out =
+  if i >= n then 0
+  else
+    let _ = if i > 0 then arrayPush out sep else 0 in
+    let _ = arrayPush out (arrayGet arr i) in
+    joinWithGo arr sep (i + 1) n out
+
+mapCopy m =
+  let keys = mapKeys m in
+  let out = mapNew () in
+  let _ = mapCopyGo keys 0 (arrayLength keys) m out in
+  out
+
+mapCopyGo keys i n m out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet out k (mapGet m k 0) in
+    mapCopyGo keys (i + 1) n m out
+
+mapPushList m k v =
+  if mapHas m k then
+    let _ = arrayPush (mapGet m k 0) v in
+    0
+  else
+    let arr = arrayNew () in
+    let _ = arrayPush arr v in
+    mapSet m k arr
+
+charInString s ch =
+  charInStringGo s ch 0 (strLength s)
+
+charInStringGo s ch i n =
+  if i >= n then 0
+  else if strAt s i == ch then 1
+  else charInStringGo s ch (i + 1) n
+
+startsWithAt s pos pref =
+  let plen = strLength pref in
+  let slen = strLength s in
+  if pos + plen > slen then 0
+  else startsWithAtGo s pos pref 0 plen
+
+startsWithAtGo s pos pref j plen =
+  if j >= plen then 1
+  else if strAt s (pos + j) == strAt pref j then startsWithAtGo s pos pref (j + 1) plen
+  else 0
+
+stringStartsWith s pref =
+  startsWithAt s 0 pref
+
+sanitizeC name =
+  let out = arrayNew () in
+  let _ = sanitizeCGo name 0 (strLength name) out in
+  let s = cat out in
+  if strLength s == 0 then "x" else s
+
+sanitizeCGo name i n out =
+  if i >= n then 0
+  else
+    let ch = strAt name i in
+    let ok = if ch >= 48 && ch <= 57 then 1 else if ch >= 65 && ch <= 90 then 1 else if ch >= 97 && ch <= 122 then 1 else if ch == 95 then 1 else 0 in
+    let piece = if ok == 1 then strFromCode ch else "_" in
+    let _ = arrayPush out piece in
+    sanitizeCGo name (i + 1) n out
+
+-- Replace '.' with '/' and append ".vuna".
+moduleRelPath name =
+  let out = arrayNew () in
+  let _ = moduleRelPathGo name 0 (strLength name) out in
+  let _ = arrayPush out ".vuna" in
+  cat out
+
+moduleRelPathGo name i n out =
+  if i >= n then 0
+  else
+    let ch = strAt name i in
+    let piece = if ch == 46 then "/" else strFromCode ch in
+    let _ = arrayPush out piece in
+    moduleRelPathGo name (i + 1) n out
+
+octal3 b =
+  let d1 = b / 64 in
+  let d2 = (b / 8) % 8 in
+  let d3 = b % 8 in
+  "\\" ++ strFromInt d1 ++ strFromInt d2 ++ strFromInt d3
+
+boolStr b = if b then "1" else "0"
+
+-- ---------------------------------------------------------------
+-- Global compiler state
+-- ---------------------------------------------------------------
+
+makeCounters () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in -- next ctor id
+  let _ = arrayPush a 0 in -- next fn id
+  let _ = arrayPush a 0 in -- next val id
+  let _ = arrayPush a 0 in -- next var id
+  let _ = arrayPush a 0 in -- next lam id
+  let _ = arrayPush a 1 in -- next field id
+  a
+
+newCounter idx =
+  let old = arrayGet gCounters idx in
+  let _ = arraySet gCounters idx (old + 1) in
+  old
+
+freshCtorId () = newCounter 0
+freshFnId () = newCounter 1
+freshValId () = newCounter 2
+freshVarId () = newCounter 3
+freshLamId () = newCounter 4
+
+gCounters = makeCounters ()
+gCtors = arrayNew ()
+gFuncs = arrayNew ()
+gVals = arrayNew ()
+gModules = arrayNew ()
+gFields = mapNew ()
+gModulesInfo = mapNew ()
+gLoadOrder = arrayNew ()
+gLoaded = mapNew ()
+gVisiting = mapNew ()
+
+fieldId label =
+  if mapHas gFields label then
+    mapGet gFields label 0
+  else
+    let id = newCounter 5 in
+    let _ = mapSet gFields label id in
+    id
+
+-- Lexer state slots:
+-- 0 source, 1 i, 2 n, 3 line, 4 col, 5 tokens, 6 indentStack,
+-- 7 indentTop, 8 depth, 9 atLineStart, 10 lineHadToken, 11 filename
+makeLex () =
+  let a = arrayNew () in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a (arrayNew ()) in
+  let stack = arrayNew () in
+  let _ = arrayEnsureSet stack 0 0 in
+  let _ = arrayPush a stack in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a "" in
+  a
+
+gLex = makeLex ()
+
+lget idx = arrayGet gLex idx
+lset idx val = arraySet gLex idx val
+
+lpeek off =
+  let i = lget 1 + off in
+  if i >= lget 2 then -1 else strAt (lget 0) i
+
+ladvanceOne () =
+  let i = lget 1 in
+  if i < lget 2 then
+    let ch = strAt (lget 0) i in
+    let _ = if ch == 10 then
+      let _ = lset 3 (lget 3 + 1) in
+      lset 4 1
+    else lset 4 (lget 4 + 1) in
+    lset 1 (i + 1)
+  else 0
+
+ladvanceN k =
+  if k <= 0 then 0
+  else
+    let _ = ladvanceOne () in
+    ladvanceN (k - 1)
+
+lpushTok kind val line col =
+  let tokens = lget 5 in
+  arrayPush tokens { tk = kind, tv = val, tl = line, tc = col }
+
+lemit kind val line col =
+  let _ = if kind < tkNewline then lset 10 1 else 0 in
+  lpushTok kind val line col
+
+lindentTopLevel () =
+  arrayGet (lget 6) (lget 7 - 1)
+
+lindentPush level =
+  let _ = arrayEnsureSet (lget 6) (lget 7) level in
+  lset 7 (lget 7 + 1)
+
+lindentPop () =
+  lset 7 (lget 7 - 1)
+
+lpopIndents indent =
+  let top = lget 7 in
+  let topLevel = lindentTopLevel () in
+  if top > 1 && indent < topLevel then
+    let _ = lindentPop () in
+    let _ = lpushTok tkDedent 0 (lget 3) (indent + 1) in
+    lpopIndents indent
+  else if indent != topLevel then
+    fail "inconsistent indentation"
+  else 0
+
+lapplyIndent indent =
+  if lget 8 != 0 then 0
+  else
+    let topLevel = lindentTopLevel () in
+    if indent > topLevel then
+      let _ = lindentPush indent in
+      lpushTok tkIndent 0 (lget 3) (indent + 1)
+    else if indent < topLevel then
+      lpopIndents indent
+    else 0
+
+lcountIndent acc =
+  let ch = lpeek 0 in
+  if ch == 32 then
+    let _ = ladvanceOne () in
+    lcountIndent (acc + 1)
+  else if ch == 9 then
+    fail "tabs are not allowed for indentation"
+  else acc
+
+lskipComment () =
+  let ch = lpeek 0 in
+  if ch == -1 then 0
+  else if ch == 10 then 0
+  else
+    let _ = ladvanceOne () in
+    lskipComment ()
+
+lhandleLineStart () =
+  let indent = lcountIndent 0 in
+  let ch = lpeek 0 in
+  if ch == -1 then
+    let _ = lset 9 0 in
+    0
+  else if ch == 10 then
+    let _ = ladvanceOne () in
+    lhandleLineStart ()
+  else if ch == 45 && lpeek 1 == 45 then
+    let _ = lskipComment () in
+    let _ = if lpeek 0 == 10 then ladvanceOne () else 0 in
+    lhandleLineStart ()
+  else
+    let _ = lapplyIndent indent in
+    let _ = lset 9 0 in
+    1
+
+lscanIdent line col =
+  let start = lget 1 in
+  let _ = lscanIdentLoop () in
+  let name = strSubstring start (lget 1 - start) (lget 0) in
+  lemit tkIdent name line col
+
+lscanIdentLoop () =
+  let ch = lpeek 0 in
+  if isIdentChar ch then
+    let _ = ladvanceOne () in
+    lscanIdentLoop ()
+  else 0
+
+isIdentStart ch = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+isIdentChar ch = isIdentStart ch || (ch >= 48 && ch <= 57)
+
+lscanIntLit line col =
+  let start = lget 1 in
+  let _ = lscanIntLoop () in
+  let text = strSubstring start (lget 1 - start) (lget 0) in
+  lemit tkIntLit (strToInt text) line col
+
+lscanIntLoop () =
+  let ch = lpeek 0 in
+  if ch >= 48 && ch <= 57 then
+    let _ = ladvanceOne () in
+    lscanIntLoop ()
+  else 0
+
+escapeChar esc =
+  if esc == 110 then "\n"
+  else if esc == 116 then "\t"
+  else if esc == 114 then "\r"
+  else if esc == 92 then "\\"
+  else if esc == 34 then "\""
+  else if esc == 48 then strFromCode 0
+  else fail ("unsupported escape \\" ++ strFromCode esc)
+
+lscanString line col =
+  let _ = ladvanceOne () in
+  let parts = arrayNew () in
+  let litParts = arrayNew () in
+  lscanStringLoop line col parts litParts
+
+lscanStringLoop line col parts litParts =
+  let ch = lpeek 0 in
+  if ch == -1 || ch == 10 then
+    fail "unterminated string literal"
+  else if ch == 34 then
+    let _ = ladvanceOne () in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let _ = if arrayLength parts == 0 then
+      arrayPush parts { pk = 0, pv = "" }
+    else 0 in
+    lemit tkStringLit parts line col
+  else if ch == 92 then
+    let _ = ladvanceOne () in
+    let esc = lpeek 0 in
+    let _ = if esc == -1 then fail "unterminated escape" else 0 in
+    let _ = ladvanceOne () in
+    let _ = arrayPush litParts (escapeChar esc) in
+    lscanStringLoop line col parts litParts
+  else if ch == 36 && lpeek 1 == 123 then
+    let _ = ladvanceOne () in
+    let _ = ladvanceOne () in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let sub = lscanInterpBody () in
+    let _ = arrayPush parts { pk = 1, pv = sub } in
+    lscanStringLoop line col parts (arrayNew ())
+  else
+    let _ = arrayPush litParts (strFromCode ch) in
+    let _ = ladvanceOne () in
+    lscanStringLoop line col parts litParts
+
+lscanInterpBody () =
+  let start = lget 1 in
+  let src = lscanInterpGo start 1 0 0 in
+  src
+
+-- depth, inStr, escape are loop arguments; start is captured.
+lscanInterpGo start depth inStr escape =
+  let ch = lpeek 0 in
+  if ch == -1 then
+    fail "unterminated string interpolation"
+  else if inStr == 1 then
+    if escape == 1 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 0
+    else if ch == 92 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 1
+    else if ch == 34 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth 0 0
+    else if ch == 10 then
+      fail "newline in interpolation string"
+    else
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 0
+  else if ch == 34 then
+    let _ = ladvanceOne () in
+    lscanInterpGo start depth 1 0
+  else if ch == 10 then
+    fail "newline in string interpolation"
+  else if ch == 123 then
+    let _ = ladvanceOne () in
+    lscanInterpGo start (depth + 1) 0 0
+  else if ch == 125 then
+    if depth == 1 then
+      let src = strSubstring start (lget 1 - start) (lget 0) in
+      let _ = ladvanceOne () in
+      src
+    else
+      let _ = ladvanceOne () in
+      lscanInterpGo start (depth - 1) 0 0
+  else
+    let _ = ladvanceOne () in
+    lscanInterpGo start depth 0 0
+
+makeMultiSyms () =
+  let a = arrayNew () in
+  let _ = arrayPush a "->" in
+  let _ = arrayPush a "=>" in
+  let _ = arrayPush a "==" in
+  let _ = arrayPush a "!=" in
+  let _ = arrayPush a "<=" in
+  let _ = arrayPush a ">=" in
+  let _ = arrayPush a "&&" in
+  let _ = arrayPush a "||" in
+  let _ = arrayPush a "::" in
+  let _ = arrayPush a "++" in
+  let _ = arrayPush a ".." in
+  a
+
+multiSyms = makeMultiSyms ()
+singleSyms = "()[]{},:=.|\\+-*/%<>@"
+
+findMultiSym pos =
+  findMultiSymGo multiSyms pos 0 (arrayLength multiSyms)
+
+findMultiSymGo syms pos i n =
+  if i >= n then ""
+  else
+    let s = arrayGet syms i in
+    if startsWithAt (lget 0) pos s == 1 then s
+    else findMultiSymGo syms pos (i + 1) n
+
+lscanSymbol line col =
+  let pos = lget 1 in
+  let sym = findMultiSym pos in
+  if sym != "" then
+    let _ = ladvanceN (strLength sym) in
+    lemit tkSym sym line col
+  else
+    let ch = lpeek 0 in
+    if charInString singleSyms ch == 1 then
+      let _ = ladvanceOne () in
+      let _ = if ch == 40 || ch == 91 || ch == 123 then
+        lset 8 (lget 8 + 1)
+      else if ch == 41 || ch == 93 || ch == 125 then
+        let d = lget 8 - 1 in
+        let _ = if d < 0 then fail "unmatched bracket" else 0 in
+        lset 8 d
+      else 0 in
+      lemit tkSym (strFromCode ch) line col
+    else
+      fail ("unexpected character " ++ strFromCode ch)
+
+lscanToken () =
+  let line = lget 3 in
+  let col = lget 4 in
+  let ch = lpeek 0 in
+  if isIdentStart ch then lscanIdent line col
+  else if ch >= 48 && ch <= 57 then lscanIntLit line col
+  else if ch == 34 then lscanString line col
+  else lscanSymbol line col
+
+lpopAllIndents () =
+  if lget 7 > 1 then
+    let _ = lindentPop () in
+    let _ = lpushTok tkDedent 0 (lget 3) (lget 4) in
+    lpopAllIndents ()
+  else 0
+
+lexFinish () =
+  let _ = if lget 10 == 1 && lget 8 == 0 then
+    let _ = lpushTok tkNewline 0 (lget 3) (lget 4) in
+    lset 10 0
+  else 0 in
+  let _ = lpopAllIndents () in
+  let _ = lpushTok tkEof 0 (lget 3) (lget 4) in
+  lget 5
+
+lexLoop () =
+  if lget 1 >= lget 2 then lexFinish ()
+  else if lget 9 == 1 then
+    let ok = lhandleLineStart () in
+    if ok == 0 then lexFinish () else lexLoop ()
+  else lexLoopInner ()
+
+lexLoopInner () =
+  let ch = lpeek 0 in
+  if ch == -1 then lexFinish ()
+  else if ch == 32 || ch == 9 then
+    let _ = ladvanceOne () in
+    lexLoop ()
+  else if ch == 45 && lpeek 1 == 45 then
+    let _ = lskipComment () in
+    lexLoop ()
+  else if ch == 10 then
+    let line = lget 3 in
+    let col = lget 4 in
+    let _ = ladvanceOne () in
+    let _ = if lget 8 == 0 && lget 10 == 1 then
+      let _ = lpushTok tkNewline 0 line col in
+      lset 10 0
+    else 0 in
+    let _ = lset 9 1 in
+    lexLoop ()
+  else
+    let _ = lscanToken () in
+    lexLoop ()
+
+lexSource src fname =
+  let _ = lset 0 src in
+  let _ = lset 1 0 in
+  let _ = lset 2 (strLength src) in
+  let _ = lset 3 1 in
+  let _ = lset 4 1 in
+  let _ = lset 5 (arrayNew ()) in
+  let stack = arrayNew () in
+  let _ = arrayEnsureSet stack 0 0 in
+  let _ = lset 6 stack in
+  let _ = lset 7 1 in
+  let _ = lset 8 0 in
+  let _ = lset 9 1 in
+  let _ = lset 10 0 in
+  let _ = lset 11 fname in
+  lexLoop ()
+
+-- ---------------------------------------------------------------
+-- Parser
+-- ---------------------------------------------------------------
+
+-- Parser state slots: 0 tokens, 1 pos, 2 lineBroken, 3 filename
+makePs () =
+  let a = arrayNew () in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a "" in
+  a
+
+gPs = makePs ()
+
+pget idx = arrayGet gPs idx
+pset idx val = arraySet gPs idx val
+
+pcur () = arrayGet (pget 0) (pget 1)
+
+ppeek off =
+  let tokens = pget 0 in
+  let idx = pget 1 + off in
+  if idx >= arrayLength tokens then
+    arrayGet tokens (arrayLength tokens - 1)
+  else arrayGet tokens idx
+
+padvance () =
+  let t = pcur () in
+  let _ = if t.tk == tkNewline then pset 2 1 else 0 in
+  let _ = pset 1 (pget 1 + 1) in
+  t
+
+pskipNewlines () =
+  if (pcur ()).tk == tkNewline then
+    let _ = padvance () in
+    pskipNewlines ()
+  else 0
+
+psetLineBroken v = pset 2 v
+
+perr msg =
+  let t = pcur () in
+  fail (pget 3 ++ ":" ++ strFromInt t.tl ++ ":" ++ strFromInt t.tc ++ ": " ++ msg)
+
+describeTok t =
+  if t.tk == tkEof then "end of file"
+  else if t.tk == tkNewline then "end of line"
+  else if t.tk == tkIndent then "indent"
+  else if t.tk == tkDedent then "dedent"
+  else t.tv
+
+isSym s =
+  let t = pcur () in
+  t.tk == tkSym && t.tv == s
+
+isKw s =
+  let t = pcur () in
+  t.tk == tkIdent && t.tv == s
+
+acceptSym s =
+  if isSym s then
+    let _ = padvance () in
+    1
+  else 0
+
+acceptKw s =
+  if isKw s then
+    let _ = padvance () in
+    1
+  else 0
+
+expectSym s =
+  if isSym s then padvance ()
+  else perr ("expected '" ++ s ++ "', got " ++ describeTok (pcur ()))
+
+expectKw s =
+  if isKw s then padvance ()
+  else perr ("expected '" ++ s ++ "', got " ++ describeTok (pcur ()))
+
+expectIdent () =
+  let t = pcur () in
+  if t.tk == tkIdent then
+    let _ = padvance () in
+    t.tv
+  else
+    perr ("expected identifier, got " ++ describeTok t)
+
+describeTokStr t = if t.tk == tkEof then "end of file" else if t.tk == tkNewline then "end of line" else if t.tk == tkIndent then "indent" else if t.tk == tkDedent then "dedent" else if t.tk == tkIntLit then strFromInt t.tv else "token"
+
+expectNewlineOpt () =
+  if (pcur ()).tk == tkNewline then padvance ()
+  else if (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then 0
+  else 0
+
+pExprStart () =
+  let _ = pset 2 0 in
+  pExpr 0
+
+-- ---------------- pattern parser ----------------
+
+patAtomStart () =
+  let t = pcur () in
+  if t.tk == tkIntLit || t.tk == tkStringLit then 1
+  else if t.tk == tkIdent then
+    if isStopKeyword t.tv then 0 else 1
+  else if t.tk == tkSym then
+    if t.tv == "(" || t.tv == "[" || t.tv == "{" then 1 else 0
+  else 0
+
+isStopKeyword s =
+  s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
+
+isReservedWord s =
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "forall"
+
+isLowerIdent s =
+  let c = strAt s 0 in
+  c >= 97 && c <= 122
+
+parsePat () =
+  let p = parsePatCon () in
+  if isSym "::" then
+    let _ = padvance () in
+    let rest = parsePat () in
+    { k = pCons, head = p, tail = rest }
+  else p
+
+parsePatCon () =
+  let t = pcur () in
+  if t.tk == tkIdent && t.tv == "_" then
+    let _ = padvance () in
+    if isSym "@" then
+      let _ = padvance () in
+      let inner = parsePatCon () in
+      { k = pAs, name = "_", pat = inner }
+    else { k = pWild }
+  else if t.tk == tkIdent && isLowerIdent t.tv && not (isReservedWord t.tv) then
+    let _ = padvance () in
+    if isSym "@" then
+      let _ = padvance () in
+      let inner = parsePatCon () in
+      { k = pAs, name = t.tv, pat = inner }
+    else { k = pVar, name = t.tv }
+  else if t.tk == tkIdent then
+    let name = parseQualifiedName () in
+    let args = arrayNew () in
+    let _ = parsePatConArgs args in
+    { k = pCon, name = name, args = args }
+  else parsePatAtom ()
+
+parsePatConArgs args =
+  if patAtomStart () == 1 then
+    let a = parsePatAtom () in
+    let _ = arrayPush args a in
+    parsePatConArgs args
+  else 0
+
+parseQualifiedName () =
+  let first = expectIdent () in
+  parseQualifiedNameRest first
+
+parseQualifiedNameRest acc =
+  if isSym "." && (ppeek 1).tk == tkIdent then
+    let _ = padvance () in
+    let nxt = expectIdent () in
+    parseQualifiedNameRest (acc ++ "." ++ nxt)
+  else acc
+
+parsePatAtom () =
+  let t = pcur () in
+  if t.tk == tkIntLit then
+    let _ = padvance () in
+    { k = pInt, v = t.tv }
+  else if t.tk == tkStringLit then
+    let _ = padvance () in
+    { k = pString, v = joinLiteralParts t.tv }
+  else if t.tk == tkIdent && t.tv == "_" then
+    let _ = padvance () in
+    { k = pWild }
+  else if t.tk == tkIdent then
+    if isLowerIdent t.tv && not (isReservedWord t.tv) then
+      let _ = padvance () in
+      if isSym "@" then
+        let _ = padvance () in
+        let inner = parsePatAtom () in
+        { k = pAs, name = t.tv, pat = inner }
+      else { k = pVar, name = t.tv }
+    else
+      let name = parseQualifiedName () in
+      { k = pCon, name = name, args = arrayNew () }
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then { k = pUnit }
+    else
+      let first = parsePat () in
+      if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = parsePatTupleRest items in
+        let _ = expectSym ")" in
+        { k = pTuple, items = items }
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "[" then
+    let _ = padvance () in
+    let items = arrayNew () in
+    let _ = if isSym "]" then 0 else parsePatListRest items in
+    let _ = expectSym "]" in
+    { k = pList, items = items }
+  else if isSym "{" then
+    parseRecordPat ()
+  else
+    perr ("expected pattern, got " ++ describeTok t)
+
+joinLiteralParts parts =
+  let out = arrayNew () in
+  let _ = joinLiteralPartsGo parts 0 (arrayLength parts) out in
+  cat out
+
+joinLiteralPartsGo parts i n out =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk != 0 then fail "string interpolation is not allowed in patterns" else 0 in
+    let _ = arrayPush out p.pv in
+    joinLiteralPartsGo parts (i + 1) n out
+
+parsePatTupleRest items =
+  let _ = arrayPush items (parsePat ()) in
+  if acceptSym "," == 1 then parsePatTupleRest items else 0
+
+parsePatListRest items =
+  let _ = arrayPush items (parsePat ()) in
+  if acceptSym "," == 1 then parsePatListRest items else 0
+
+parseRecordPat () =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let isOpen = arrayNew () in
+  let _ = arrayPush isOpen 0 in
+  if acceptSym "}" == 1 then
+    { k = pRecord, fields = fields, open = 0 }
+  else
+    let _ = parseRecordPatFields fields isOpen in
+    let _ = expectSym "}" in
+    { k = pRecord, fields = fields, open = arrayGet isOpen 0 }
+
+parseRecordPatFields fields isOpen =
+  if isSym ".." then
+    let _ = padvance () in
+    arraySet isOpen 0 1
+  else
+    let label = expectIdent () in
+    let pat = if acceptSym "=" == 1 then parsePat () else { k = pVar, name = label } in
+    let _ = arrayPush fields { label = label, pat = pat } in
+    if acceptSym "," == 1 then parseRecordPatFields fields isOpen else 0
+
+-- ---------------- expression parser ----------------
+
+opPrec op =
+  if op == "||" then 1
+  else if op == "&&" then 2
+  else if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
+  else if op == "::" then 4
+  else if op == "++" then 5
+  else if op == "+" || op == "-" then 6
+  else if op == "*" || op == "/" || op == "%" then 7
+  else -1
+
+pExpr minPrec =
+  let lhs = pUnary () in
+  pExprLoop lhs minPrec
+
+pExprLoop lhs minPrec =
+  if pget 2 == 1 then lhs
+  else
+    let t = pcur () in
+    if t.tk == tkSym && opPrec t.tv >= 0 && opPrec t.tv >= minPrec then
+      let op = t.tv in
+      let prec = opPrec op in
+      let _ = padvance () in
+      let nextPrec = if op == "::" then prec else prec + 1 in
+      let rhs = pExpr nextPrec in
+      let node =
+        if op == "::" then
+          { k = eCons, head = lhs, tail = rhs }
+        else
+          { k = eBinOp, op = op, lhs = lhs, rhs = rhs }
+      in pExprLoop node minPrec
+    else lhs
+
+pUnary () =
+  if isSym "-" then
+    let _ = padvance () in
+    let operand = pUnary () in
+    { k = eUnary, op = "-", operand = operand }
+  else pApplication ()
+
+argStart () =
+  let t = pcur () in
+  if t.tk == tkIntLit || t.tk == tkStringLit then 1
+  else if t.tk == tkIdent then
+    if isReservedWord t.tv then 0 else 1
+  else if t.tk == tkSym then
+    if t.tv == "(" || t.tv == "[" || t.tv == "{" then 1 else 0
+  else 0
+
+pApplication () =
+  let fn = pPostfix () in
+  let args = arrayNew () in
+  let _ = pAppArgs args in
+  if arrayLength args > 0 then
+    { k = eApp, fn = fn, args = args }
+  else fn
+
+pAppArgs args =
+  if pget 2 == 0 && argStart () == 1 then
+    let a = pPostfix () in
+    let _ = arrayPush args a in
+    pAppArgs args
+  else 0
+
+pPostfix () =
+  let e = pPrimary () in
+  pPostfixLoop e
+
+pPostfixLoop e =
+  if pget 2 == 0 && isSym "." then
+    let _ = padvance () in
+    let field = expectIdent () in
+    pPostfixLoop { k = eProj, base = e, field = field }
+  else e
+
+pPrimary () =
+  let t = pcur () in
+  if t.tk == tkIntLit then
+    let _ = padvance () in
+    { k = eInt, v = t.tv }
+  else if t.tk == tkStringLit then
+    let _ = padvance () in
+    makeStringExpr t
+  else if t.tk == tkIdent then
+    if t.tv == "if" then parseIf ()
+    else if t.tv == "let" then parseLet ()
+    else if t.tv == "case" then parseCase ()
+    else if isReservedWord t.tv then
+      perr ("unexpected keyword '" ++ t.tv ++ "'")
+    else
+      let _ = padvance () in
+      { k = eVar, name = t.tv }
+  else if isSym "\\" then parseLambda ()
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then { k = eUnit }
+    else
+      let first = pExprStart () in
+      if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = pExprTupleRest items in
+        let _ = expectSym ")" in
+        { k = eTuple, items = items }
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "[" then
+    let _ = padvance () in
+    let items = arrayNew () in
+    let _ = if isSym "]" then 0 else pExprListRest items in
+    let _ = expectSym "]" in
+    { k = eList, items = items }
+  else if isSym "{" then parseRecordExpr ()
+  else
+    perr ("expected expression, got " ++ describeTok t)
+
+pExprTupleRest items =
+  let _ = arrayPush items (pExprStart ()) in
+  if acceptSym "," == 1 then pExprTupleRest items else 0
+
+pExprListRest items =
+  let _ = arrayPush items (pExprStart ()) in
+  if acceptSym "," == 1 then pExprListRest items else 0
+
+makeStringExpr tok =
+  let parts = arrayNew () in
+  let _ = makeStringExprGo tok.tv 0 (arrayLength tok.tv) parts in
+  { k = eString, parts = parts }
+
+makeStringExprGo rawParts i n out =
+  if i >= n then 0
+  else
+    let p = arrayGet rawParts i in
+    if p.pk == 0 then
+      let _ = arrayPush out { pk = 0, pv = p.pv } in
+      makeStringExprGo rawParts (i + 1) n out
+    else
+      let subTokens = lexSource p.pv (pget 3) in
+      let savedTokens = pget 0 in
+      let savedPos = pget 1 in
+      let savedBroken = pget 2 in
+      let _ = pset 0 subTokens in
+      let _ = pset 1 0 in
+      let _ = pset 2 0 in
+      let _ = pskipNewlines () in
+      let expr = pExpr 0 in
+      let _ = pskipNewlines () in
+      let _ = if (pcur ()).tk != tkEof then perr "unexpected trailing tokens in interpolation" else 0 in
+      let _ = pset 0 savedTokens in
+      let _ = pset 1 savedPos in
+      let _ = pset 2 savedBroken in
+      let _ = arrayPush out { pk = 1, pv = expr } in
+      makeStringExprGo rawParts (i + 1) n out
+
+parseBranch () =
+  if (pcur ()).tk == tkNewline then parseIndentedExpr ()
+  else pExprStart ()
+
+parseIndentedExpr () =
+  let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != tkIndent then perr ("expected indented block, got " ++ describeTok (pcur ())) else 0 in
+  let _ = padvance () in
+  let _ = pset 2 0 in
+  let e = pExpr 0 in
+  let _ = pskipNewlines () in
+  let _ = if (pcur ()).tk != tkDedent then perr ("expected end of indented block, got " ++ describeTok (pcur ())) else 0 in
+  let _ = padvance () in
+  e
+
+parseRhs () =
+  if (pcur ()).tk == tkNewline then parseIndentedExpr ()
+  else
+    let e = pExprStart () in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    e
+
+parseIf () =
+  let _ = expectKw "if" in
+  let cond = pExprStart () in
+  let _ = expectKw "then" in
+  let thenE = parseBranch () in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+  let _ = expectKw "else" in
+  let elseE = parseBranch () in
+  { k = eIf, cond = cond, thenE = thenE, elseE = elseE }
+
+parseCase () =
+  let _ = expectKw "case" in
+  let scrut = pExprStart () in
+  let _ = expectKw "of" in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != tkIndent then perr "expected indented alternatives after 'of'" else 0 in
+  let _ = padvance () in
+  let alts = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseCaseAlts alts in
+  let _ = if (pcur ()).tk != tkDedent then perr "unterminated case expression" else 0 in
+  let _ = padvance () in
+  { k = eCase, scrut = scrut, alts = alts }
+
+parseCaseAlts alts =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated case expression"
+  else
+    let pat = parsePat () in
+    let _ = expectSym "=>" in
+    let body = parseBranch () in
+    let _ = arrayPush alts { altPat = pat, altBody = body } in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseCaseAlts alts
+
+parseLet () =
+  let _ = expectKw "let" in
+  let bindings = arrayNew () in
+  if (pcur ()).tk == tkNewline then
+    let _ = padvance () in
+    let _ = if (pcur ()).tk != tkIndent then perr "expected indented block after 'let'" else 0 in
+    let _ = padvance () in
+    let _ = pskipNewlines () in
+    let _ = parseLetBindings bindings in
+    let _ = if (pcur ()).tk != tkDedent then perr "unterminated let block" else 0 in
+    let _ = padvance () in
+    let _ = expectKw "in" in
+    let body = parseLetBody () in
+    { k = eLet, bindings = bindings, body = body }
+  else
+    let _ = arrayPush bindings (parseLetBinding 0) in
+    let _ = pskipNewlines () in
+    let _ = expectKw "in" in
+    let body = parseLetBody () in
+    { k = eLet, bindings = bindings, body = body }
+
+parseLetBindings bindings =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated let block"
+  else
+    let _ = arrayPush bindings (parseLetBinding 1) in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseLetBindings bindings
+
+parseLetBody () =
+  if (pcur ()).tk == tkNewline then
+    let _ = padvance () in
+    if (pcur ()).tk == tkIndent then
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let e = pExpr 0 in
+      let _ = pskipNewlines () in
+      let _ = if (pcur ()).tk != tkDedent then perr "expected end of indented let body" else 0 in
+      let _ = padvance () in
+      e
+    else pExprStart ()
+  else pExprStart ()
+
+parseLetBinding block =
+  let pats = arrayNew () in
+  let _ = parseLetBindingPats pats in
+  let _ = expectSym "=" in
+  let expr =
+    if (pcur ()).tk == tkNewline then parseIndentedExpr ()
+    else
+      let e = pExprStart () in
+      let _ = if block == 1 && (pcur ()).tk == tkNewline then padvance () else 0 in
+      e
+  in
+  if arrayLength pats == 1 then
+    { bpat = arrayGet pats 0, bparams = arrayNew (), bexpr = expr }
+  else if arrayLength pats > 1 then
+    let first = arrayGet pats 0 in
+    let _ = if first.k != pVar then perr "local function binding must have a variable name" else 0 in
+    let params = arrayNew () in
+    let _ = copyArrayRange pats 1 (arrayLength pats) params in
+    { bpat = first, bparams = params, bexpr = expr }
+  else
+    perr "empty let binding"
+
+parseLetBindingPats pats =
+  if isSym "=" then 0
+  else if (pcur ()).tk == tkNewline || (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then
+    perr "expected '=' in let binding"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseLetBindingPats pats
+
+copyArrayRange arr start end out =
+  if start >= end then 0
+  else
+    let _ = arrayPush out (arrayGet arr start) in
+    copyArrayRange arr (start + 1) end out
+
+parseLambda () =
+  let _ = expectSym "\\" in
+  let params = arrayNew () in
+  let _ = parseLambdaParams params in
+  let _ = expectSym "=>" in
+  let body = parseBranch () in
+  { k = eLam, params = params, body = body }
+
+parseLambdaParams params =
+  if isSym "=>" then 0
+  else if (pcur ()).tk == tkNewline || (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then
+    perr "expected '=>' in lambda"
+  else if isSym "(" then
+    let savePos = pget 1 in
+    let _ = padvance () in
+    if (pcur ()).tk == tkIdent && (ppeek 1).tk == tkSym && (ppeek 1).tv == ":" then
+      let name = expectIdent () in
+      let _ = expectSym ":" in
+      let _ = skipBalancedFromCurrent "(" ")" in
+      let _ = arrayPush params { k = pVar, name = name } in
+      parseLambdaParams params
+    else
+      let _ = pset 1 savePos in
+      let _ = arrayPush params (parsePatAtom ()) in
+      parseLambdaParams params
+  else
+    let _ = arrayPush params (parsePatAtom ()) in
+    parseLambdaParams params
+
+-- Current token is the opening symbol; advance through matching close.
+skipBalancedFromCurrent open close =
+  let _ = padvance () in
+  let depth = arrayNew () in
+  let _ = arrayPush depth 1 in
+  skipBalancedLoop open close depth
+
+skipBalancedLoop open close depth =
+  let d = arrayGet depth 0 in
+  if d <= 0 then 0
+  else if (pcur ()).tk == tkEof then perr ("unterminated '" ++ open ++ "'")
+  else
+    let t = pcur () in
+    let _ = padvance () in
+    let _ =
+      if t.tk == tkSym && t.tv == open then arraySet depth 0 (d + 1)
+      else if t.tk == tkSym && t.tv == close then arraySet depth 0 (d - 1)
+      else 0
+    in
+    skipBalancedLoop open close depth
+
+parseRecordExpr () =
+  let _ = expectSym "{" in
+  if acceptSym "}" == 1 then
+    { k = eRecord, fields = arrayNew () }
+  else
+    let literal = (pcur ()).tk == tkIdent && (ppeek 1).tk == tkSym && ((ppeek 1).tv == "=" || (ppeek 1).tv == "," || (ppeek 1).tv == "}") in
+    if literal then
+      let fields = parseRecordFields () in
+      let _ = expectSym "}" in
+      { k = eRecord, fields = fields }
+    else
+      let base = pExprStart () in
+      let _ = expectSym "|" in
+      let fields = parseRecordFields () in
+      let _ = expectSym "}" in
+      { k = eRecordUpdate, base = base, fields = fields }
+
+parseRecordFields () =
+  let fields = arrayNew () in
+  let _ = parseRecordFieldsGo fields in
+  fields
+
+parseRecordFieldsGo fields =
+  if isSym "}" then 0
+  else
+    let label = expectIdent () in
+    let val = if acceptSym "=" == 1 then pExprStart () else { k = eVar, name = label } in
+    let _ = arrayPush fields { label = label, val = val } in
+    if acceptSym "," == 1 then parseRecordFieldsGo fields else 0
+
+-- ---------------- top-level declarations ----------------
+
+skipTypeToEol () =
+  let t = pcur () in
+  if t.tk == tkNewline || t.tk == tkDedent || t.tk == tkEof then 0
+  else if t.tk == tkSym && t.tv == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipTypeToEol ()
+  else if t.tk == tkSym && t.tv == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipTypeToEol ()
+  else if t.tk == tkSym && t.tv == "[" then
+    let _ = skipBalancedFromCurrent "[" "]" in
+    skipTypeToEol ()
+  else
+    let _ = padvance () in
+    skipTypeToEol ()
+
+expectLineEnd () =
+  if (pcur ()).tk == tkNewline then
+    let _ = padvance () in
+    0
+  else if (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then 0
+  else perr ("expected end of line, got " ++ describeTok (pcur ()))
+
+findMatchingClose open close =
+  let tokens = pget 0 in
+  let n = arrayLength tokens in
+  let start = pget 1 in
+  let _ = arrayPush gMatchStack open in
+  let _ = arrayPush gMatchStack close in
+  let depth = arrayNew () in
+  let _ = arrayPush depth 0 in
+  let result = arrayNew () in
+  let _ = arrayPush result (0 - 1) in
+  let _ = findMatchingCloseGo tokens start n open close depth result in
+  result
+
+gMatchStack = arrayNew ()
+
+findMatchingCloseGo tokens i n open close depth result =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == tkSym && t.tv == open then
+      let _ = arraySet depth 0 (arrayGet depth 0 + 1) in
+      if arrayGet depth 0 == 1 then
+        let _ = findMatchingCloseScan tokens (i + 1) n open close depth result in
+        0
+      else
+        findMatchingCloseGo tokens (i + 1) n open close depth result
+    else 0
+
+findMatchingCloseScan tokens i n open close depth result =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == tkSym && t.tv == open then
+      let _ = arraySet depth 0 (arrayGet depth 0 + 1) in
+      findMatchingCloseScan tokens (i + 1) n open close depth result
+    else if t.tk == tkSym && t.tv == close then
+      let d = arrayGet depth 0 - 1 in
+      let _ = arraySet depth 0 d in
+      if d == 0 then
+        arraySet result 0 i
+      else
+        findMatchingCloseScan tokens (i + 1) n open close depth result
+    else
+      findMatchingCloseScan tokens (i + 1) n open close depth result
+
+tokenAt idx =
+  let tokens = pget 0 in
+  if idx < 0 || idx >= arrayLength tokens then
+    arrayGet tokens (arrayLength tokens - 1)
+  else arrayGet tokens idx
+
+parseCtorArity () =
+  let _ = skipImplicitBinders () in
+  let countBox = arrayNew () in
+  let _ = arrayPush countBox 0 in
+  let _ = parseCtorArityRest countBox in
+  arrayGet countBox 0
+
+skipImplicitBinders () =
+  if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let ci = arrayGet closeIdx 0 in
+    let after = tokenAt (ci + 1) in
+    if ci >= 0 && after.tk == tkSym && after.tv == "->" then
+      let _ = pset 1 (ci + 2) in
+      skipImplicitBinders ()
+    else 0
+  else 0
+
+parseCtorArityRest countBox =
+  let t = pcur () in
+  if t.tk == tkNewline || t.tk == tkDedent || t.tk == tkEof then
+    let _ = if t.tk == tkNewline then padvance () else 0 in
+    0
+  else if t.tk == tkSym && t.tv == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    parseCtorArityRest countBox
+  else if t.tk == tkSym && t.tv == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    parseCtorArityRest countBox
+  else if t.tk == tkSym && t.tv == "[" then
+    let _ = skipBalancedFromCurrent "[" "]" in
+    parseCtorArityRest countBox
+  else if t.tk == tkSym && t.tv == "->" then
+    let _ = arraySet countBox 0 (arrayGet countBox 0 + 1) in
+    let _ = padvance () in
+    parseCtorArityRest countBox
+  else
+    let _ = padvance () in
+    parseCtorArityRest countBox
+
+parseData exportFlag kw line =
+  let _ = expectKw kw in
+  let name = expectIdent () in
+  let exportCtorsKind = arrayNew () in
+  let _ = arrayPush exportCtorsKind 0 in
+  let _ = parseDataHeader exportCtorsKind in
+  let _ = if isSym ":" then skipKindToWhere () else 0 in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != tkIndent then perr "expected indented constructor block after 'where'" else 0 in
+  let _ = padvance () in
+  let ctors = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseDataCtors ctors in
+  let _ = if (pcur ()).tk != tkDedent then perr "unterminated data declaration" else 0 in
+  let _ = padvance () in
+  { k = dData, name = name, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", line = line }
+
+skipKindToWhere () =
+  let t = pcur () in
+  if isKw "where" then 0
+  else if t.tk == tkNewline || t.tk == tkEof then perr "expected 'where' in data declaration"
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipKindToWhere ()
+  else if isSym "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipKindToWhere ()
+  else
+    let _ = padvance () in
+    skipKindToWhere ()
+
+parseDataHeader exportCtorsKind =
+  let t = pcur () in
+  if isSym ":" || isKw "where" then 0
+  else if isSym "(" && (ppeek 1).tk == tkSym && (ppeek 1).tv == ".." && (ppeek 2).tk == tkSym && (ppeek 2).tv == ")" then
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = arraySet exportCtorsKind 0 1 in
+    parseDataHeader exportCtorsKind
+  else if isSym "(" then
+    let closeIdx = findMatchingClose "(" ")" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseDataHeader exportCtorsKind
+  else if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseDataHeader exportCtorsKind
+  else if t.tk == tkIdent then
+    let _ = padvance () in
+    parseDataHeader exportCtorsKind
+  else
+    perr ("unexpected token in data header: " ++ describeTok t)
+
+parseDataCtors ctors =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated data declaration"
+  else
+    let line = (pcur ()).tl in
+    let cname = if isSym "(" then
+      let _ = padvance () in
+      let t = pcur () in
+      let _ = if t.tk != tkSym then perr "expected operator name in constructor" else 0 in
+      let _ = padvance () in
+      let _ = expectSym ")" in
+      t.tv
+    else expectIdent () in
+    let _ = expectSym ":" in
+    let _ = skipImplicitBinders () in
+    let countBox = arrayNew () in
+    let _ = arrayPush countBox 0 in
+    let _ = parseCtorArityRest countBox in
+    let _ = arrayPush ctors { cname = cname, carity = arrayGet countBox 0, cline = line } in
+    let _ = pskipNewlines () in
+    parseDataCtors ctors
+
+parseRecordDecl exportFlag line =
+  let _ = expectKw "record" in
+  let name = expectIdent () in
+  let _ = skipUntilWhere () in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != tkIndent then perr "expected indented field block after 'where'" else 0 in
+  let _ = padvance () in
+  let fields = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseRecordFieldsDecl fields in
+  let _ = if (pcur ()).tk != tkDedent then perr "unterminated record declaration" else 0 in
+  let _ = padvance () in
+  { k = dRecord, name = name, fields = fields, exportFlag = exportFlag, line = line }
+
+skipUntilWhere () =
+  let t = pcur () in
+  if isKw "where" then 0
+  else if t.tk == tkNewline || t.tk == tkEof then perr "expected 'where'"
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipUntilWhere ()
+  else if isSym "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipUntilWhere ()
+  else
+    let _ = padvance () in
+    skipUntilWhere ()
+
+parseRecordFieldsDecl fields =
+  if (pcur ()).tk == tkDedent then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated record declaration"
+  else
+    let line = (pcur ()).tl in
+    let fname = expectIdent () in
+    let _ = expectSym ":" in
+    let _ = skipTypeToEol () in
+    let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
+    let _ = arrayPush fields { fname = fname, fline = line } in
+    let _ = pskipNewlines () in
+    parseRecordFieldsDecl fields
+
+parseImport exportFlag line =
+  let _ = expectKw "import" in
+  let qualifiedOnly = if acceptKw "qualified" == 1 then 1 else 0 in
+  let modname = parseQualifiedName () in
+  let alias = if acceptKw "as" == 1 then expectIdent () else "" in
+  let items = arrayNew () in
+  let hasItems = arrayNew () in
+  let _ = arrayPush hasItems 0 in
+  let _ = if acceptSym "(" == 1 then
+    let _ = arraySet hasItems 0 1 in
+    let _ = parseImportItems items in
+    expectSym ")"
+  else 0 in
+  let _ = expectNewlineOpt () in
+  { k = dImport, module = modname, alias = alias, qualifiedOnly = qualifiedOnly, hasItems = arrayGet hasItems 0, items = items, exportFlag = exportFlag, exportModule = 0, line = line }
+
+parseImportItems items =
+  if isSym ")" then 0
+  else
+    let name = expectIdent () in
+    let kindBox = arrayNew () in
+    let _ = arrayPush kindBox 0 in
+    let list = arrayNew () in
+    let _ = if acceptSym "(" == 1 then
+      if isSym ".." then
+        let _ = padvance () in
+        let _ = arraySet kindBox 0 1 in
+        expectSym ")"
+      else
+        let _ = arraySet kindBox 0 2 in
+        let _ = parseImportCtorList list in
+        expectSym ")"
+    else 0 in
+    let _ = arrayPush items { iName = name, iKind = arrayGet kindBox 0, iList = list } in
+    if acceptSym "," == 1 then parseImportItems items else 0
+
+parseImportCtorList list =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush list (expectIdent ()) in
+    if acceptSym "," == 1 then parseImportCtorList list else 0
+
+parseTopDecl () =
+  let exportFlagBox = arrayNew () in
+  let _ = arrayPush exportFlagBox 0 in
+  let _ = if acceptKw "export" == 1 then arraySet exportFlagBox 0 1 else 0 in
+  let exportFlag = arrayGet exportFlagBox 0 in
+  let t = pcur () in
+  let _ = if t.tk != tkIdent then perr ("expected declaration, got " ++ describeTok t) else 0 in
+  let kw = t.tv in
+  if kw == "import" then parseImport exportFlag t.tl
+  else if kw == "module" then
+    let _ = if exportFlag == 0 then perr "'module' is only valid after 'export'" else 0 in
+    let _ = padvance () in
+    let modname = parseQualifiedName () in
+    let _ = expectNewlineOpt () in
+    { k = dImport, module = modname, alias = "", qualifiedOnly = 0, hasItems = 0, items = arrayNew (), exportFlag = 1, exportModule = 1, line = t.tl }
+  else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
+  else if kw == "record" then parseRecordDecl exportFlag t.tl
+  else if kw == "axiom" then
+    let _ = padvance () in
+    let name = expectIdent () in
+    let _ = expectSym ":" in
+    let _ = skipTypeToEol () in
+    let _ = expectNewlineOpt () in
+    { k = dSig, name = name, exportFlag = exportFlag, line = t.tl }
+  else if kw == "class" || kw == "instance" || kw == "effect" || kw == "handler" then
+    perr ("'" ++ kw ++ "' declarations are not part of the B0 subset")
+  else
+    let name = expectIdent () in
+    if isSym ":" then
+      let _ = padvance () in
+      let _ = skipTypeToEol () in
+      let _ = expectNewlineOpt () in
+      { k = dSig, name = name, exportFlag = exportFlag, line = t.tl }
+    else
+      let pats = arrayNew () in
+      let _ = parseClausePats pats in
+      let _ = expectSym "=" in
+      let body = parseRhs () in
+      { k = dClause, name = name, pats = pats, body = body, exportFlag = exportFlag, line = t.tl }
+
+parseClausePats pats =
+  if isSym "=" then 0
+  else if (pcur ()).tk == tkNewline || (pcur ()).tk == tkDedent || (pcur ()).tk == tkEof then
+    perr "expected '=' in function clause"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseClausePats pats
+
+parseModule name path =
+  let tokens = lexSource (readFile path) path in
+  let _ = pset 0 tokens in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let _ = pset 3 path in
+  let decls = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseModuleDecls decls in
+  { mName = name, mPath = path, mDecls = decls }
+
+parseModuleDecls decls =
+  if (pcur ()).tk == tkEof then 0
+  else
+    let _ = arrayPush decls (parseTopDecl ()) in
+    let _ = pskipNewlines () in
+    parseModuleDecls decls
+
+-- ---------------------------------------------------------------
+-- Builtins table
+-- ---------------------------------------------------------------
+
+makeBuiltins () =
+  let m = mapNew () in
+  let _ = addBuiltin m "strLength" 1 rbInt "rt_str_length" in
+  let _ = addBuiltin m "strAt" 2 rbInt "rt_str_at" in
+  let _ = addBuiltin m "strSubstring" 3 rbStr "rt_str_substring" in
+  let _ = addBuiltin m "strFromInt" 1 rbStr "rt_str_from_int" in
+  let _ = addBuiltin m "strToInt" 1 rbInt "rt_str_to_int" in
+  let _ = addBuiltin m "strFromCode" 1 rbStr "rt_str_from_code" in
+  let _ = addBuiltin m "strConcat" 2 rbStr "rt_str_concat" in
+  let _ = addBuiltin m "strConcatArray" 1 rbStr "rt_str_concat_arr" in
+  let _ = addBuiltin m "strEq" 2 rbBool "rt_str_eq" in
+  let _ = addBuiltin m "print" 1 rbUnit "rt_print" in
+  let _ = addBuiltin m "println" 1 rbUnit "rt_println" in
+  let _ = addBuiltin m "eprint" 1 rbUnit "rt_eprint" in
+  let _ = addBuiltin m "eprintln" 1 rbUnit "rt_eprintln" in
+  let _ = addBuiltin m "readFile" 1 rbStr "rt_read_file" in
+  let _ = addBuiltin m "writeFile" 2 rbUnit "rt_write_file" in
+  let _ = addBuiltin m "fileExists" 1 rbBool "rt_file_exists" in
+  let _ = addBuiltin m "system" 1 rbInt "rt_system" in
+  let _ = addBuiltin m "exit" 1 rbUnit "rt_exit" in
+  let _ = addBuiltin m "argCount" 1 rbInt "rt_arg_count" in
+  let _ = addBuiltin m "argAt" 1 rbStr "rt_arg_at" in
+  let _ = addBuiltin m "arrayNew" 1 rbAny "rt_array_new" in
+  let _ = addBuiltin m "arrayPush" 2 rbUnit "rt_array_push" in
+  let _ = addBuiltin m "arrayGet" 2 rbAny "rt_array_get" in
+  let _ = addBuiltin m "arraySet" 3 rbUnit "rt_array_set" in
+  let _ = addBuiltin m "arrayLength" 1 rbInt "rt_array_length" in
+  let _ = addBuiltin m "mapNew" 1 rbAny "rt_map_new" in
+  let _ = addBuiltin m "mapSet" 3 rbUnit "rt_map_set" in
+  let _ = addBuiltin m "mapGet" 3 rbAny "rt_map_get" in
+  let _ = addBuiltin m "mapHas" 2 rbBool "rt_map_has" in
+  let _ = addBuiltin m "mapRemove" 2 rbUnit "rt_map_remove" in
+  let _ = addBuiltin m "mapKeys" 1 rbAny "rt_map_keys" in
+  let _ = addBuiltin m "firstOf" 1 rbAny "rt_first" in
+  let _ = addBuiltin m "secondOf" 1 rbAny "rt_second" in
+  m
+
+addBuiltin m name arity result cfunc =
+  mapSet m name { biName = name, biArity = arity, biResult = result, biCfunc = cfunc }
+
+gBuiltins = makeBuiltins ()
+
+-- ---------------------------------------------------------------
+-- Loader
+-- ---------------------------------------------------------------
+
+-- gRoot slots: 0 root, 1 prelude path, 2 entry module name
+makeRoot () =
+  let a = arrayNew () in
+  let _ = arrayPush a "." in
+  let _ = arrayPush a "prelude/Prelude.vuna" in
+  let _ = arrayPush a "__Entry" in
+  a
+
+gRoot = makeRoot ()
+rootPath () = arrayGet gRoot 0
+preludePath () = arrayGet gRoot 1
+entryModuleName () = arrayGet gRoot 2
+
+setProjectPaths root prelude entryName =
+  let _ = arraySet gRoot 0 root in
+  let _ = arraySet gRoot 1 prelude in
+  arraySet gRoot 2 entryName
+
+pathForModule modname =
+  if modname == "Prelude" then preludePath ()
+  else if stringStartsWith modname "Apps." == 1 then
+    rootPath () ++ "/apps/" ++ moduleRelPath (strSubstring 5 (strLength modname - 5) modname)
+  else
+    rootPath () ++ "/lib/" ++ moduleRelPath modname
+
+loadModule name path =
+  if mapHas gLoaded name then 0
+  else if mapHas gVisiting name then fail ("import cycle involving " ++ path)
+  else
+    let _ = mapSet gVisiting name 1 in
+    let ast = parseModule name path in
+    let decls = ast.mDecls in
+    let _ = loadImports ast decls 0 (arrayLength decls) in
+    let _ = mapRemove gVisiting name in
+    let _ = mapSet gLoaded name 1 in
+    arrayPush gLoadOrder ast
+
+loadImports ast decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == dImport then
+        if d.module == "Prelude" && ast.mName == "Prelude" then 0
+        else loadModule d.module (pathForModule d.module)
+      else 0
+    in
+    loadImports ast decls (i + 1) n
+
+loadProject root prelude entryPath =
+  let _ = setProjectPaths root prelude (entryModuleName ()) in
+  let _ = loadModule "Prelude" prelude in
+  loadModule (entryModuleName ()) entryPath
+
+-- ---------------------------------------------------------------
+-- Resolver
+-- ---------------------------------------------------------------
+
+-- gRs slots: 0 scopeValues, 1 scopeCtors, 2 scopeTypes, 3 qualifiers,
+-- 4 curPath, 5 curName
+makeRs () =
+  let a = arrayNew () in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a "" in
+  a
+
+gRs = makeRs ()
+rScopeV () = arrayGet gRs 0
+rScopeC () = arrayGet gRs 1
+rScopeT () = arrayGet gRs 2
+rQuals () = arrayGet gRs 3
+rPath () = arrayGet gRs 4
+rName () = arrayGet gRs 5
+
+setRModule name path =
+  let _ = arraySet gRs 0 (mapNew ()) in
+  let _ = arraySet gRs 1 (mapNew ()) in
+  let _ = arraySet gRs 2 (mapNew ()) in
+  let _ = arraySet gRs 3 (mapNew ()) in
+  let _ = arraySet gRs 4 path in
+  arraySet gRs 5 name
+
+rFail msg = fail (rPath () ++ ": " ++ msg)
+
+wrapFunc fi = { vk = 1, vobj = fi }
+wrapVal vi = { vk = 2, vobj = vi }
+
+exportEntry kind obj typeName ctors =
+  { ek = kind, eObj = obj, eTypeName = typeName, eCtors = ctors }
+
+addExport info name entry =
+  let _ =
+    if entry.ek == ekValue then mapSet info.miExpVal name entry
+    else if entry.ek == ekCtor then mapSet info.miExpCtor name entry
+    else mapSet info.miExpType name entry
+  in
+  0
+
+bindEntries entries =
+  let scopeV = rScopeV () in
+  let scopeC = rScopeC () in
+  let scopeT = rScopeT () in
+  let _ = bindEntriesGo entries 0 (arrayLength entries) scopeV scopeC scopeT in
+  0
+
+bindEntriesGo entries i n scopeV scopeC scopeT =
+  if i >= n then 0
+  else
+    let item = arrayGet entries i in
+    let name = item.seName in
+    let entry = item.seEntry in
+    let _ =
+      if entry.ek == ekValue then mapSet scopeV name entry.eObj
+      else if entry.ek == ekCtor then mapSet scopeC name entry.eObj
+      else mapSet scopeT name entry.eObj
+    in
+    bindEntriesGo entries (i + 1) n scopeV scopeC scopeT
+
+addExportEntries info entries =
+  let _ = addExportEntriesGo info entries 0 (arrayLength entries) in
+  0
+
+addExportEntriesGo info entries i n =
+  if i >= n then 0
+  else
+    let item = arrayGet entries i in
+    let _ = addExport info item.seName item.seEntry in
+    addExportEntriesGo info entries (i + 1) n
+
+bindAllExports info =
+  let scopeV = rScopeV () in
+  let scopeC = rScopeC () in
+  let scopeT = rScopeT () in
+  let _ = bindMapInto info.miExpVal scopeV in
+  let _ = bindMapInto info.miExpCtor scopeC in
+  let _ = bindMapInto info.miExpType scopeT in
+  0
+
+bindMapInto src dst =
+  let keys = mapKeys src in
+  let _ = bindMapIntoGo keys 0 (arrayLength keys) src dst in
+  0
+
+bindMapIntoGo keys i n src dst =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let entry = mapGet src k 0 in
+    let _ = mapSet dst k entry.eObj in
+    bindMapIntoGo keys (i + 1) n src dst
+
+lookupRuntimeExport minfo member =
+  if mapHas minfo.miExpVal member then mapGet minfo.miExpVal member 0
+  else if mapHas minfo.miExpCtor member then mapGet minfo.miExpCtor member 0
+  else if mapHas minfo.miExpType member then rFail ("'" ++ minfo.miName ++ "." ++ member ++ "' is a type, not a value")
+  else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ member ++ "'")
+
+lookupCtorExport minfo member =
+  if mapHas minfo.miExpCtor member then (mapGet minfo.miExpCtor member 0).eObj
+  else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ member ++ "'")
+
+appendEntry out name entry =
+  let _ = arrayPush out { seName = name, seEntry = entry } in
+  0
+
+collectAllExports minfo out =
+  let _ = collectMapEntries minfo.miExpVal out in
+  let _ = collectMapEntries minfo.miExpCtor out in
+  let _ = collectMapEntries minfo.miExpType out in
+  0
+
+collectMapEntries src out =
+  let keys = mapKeys src in
+  let _ = collectMapEntriesGo keys 0 (arrayLength keys) src out in
+  0
+
+collectMapEntriesGo keys i n src out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = appendEntry out k (mapGet src k 0) in
+    collectMapEntriesGo keys (i + 1) n src out
+
+selectEntries minfo hasItems items =
+  let out = arrayNew () in
+  let _ = if hasItems == 0 then collectAllExports minfo out else selectItems minfo items 0 (arrayLength items) out in
+  out
+
+selectItems minfo items i n out =
+  if i >= n then 0
+  else
+    let it = arrayGet items i in
+    let name = it.iName in
+    let hasT = mapHas minfo.miExpType name in
+    let hasV = mapHas minfo.miExpVal name in
+    let hasC = mapHas minfo.miExpCtor name in
+    let _ =
+      if hasT && (it.iKind != 0 || (hasV == 0 && hasC == 0)) then
+        let tent = mapGet minfo.miExpType name 0 in
+        let _ = appendEntry out name tent in
+        if it.iKind == 1 then
+          addTypeAllCtors minfo name tent.eCtors out
+        else if it.iKind == 2 then
+          addTypeListCtors minfo name tent.eCtors it.iList out
+        else 0
+      else if hasV && it.iKind == 0 then
+        appendEntry out name (mapGet minfo.miExpVal name 0)
+      else if hasC && it.iKind == 0 then
+        appendEntry out name (mapGet minfo.miExpCtor name 0)
+      else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ name ++ "'")
+    in
+    selectItems minfo items (i + 1) n out
+
+addTypeAllCtors minfo typeName ctorNames out =
+  let _ = addTypeAllCtorsGo minfo typeName ctorNames 0 (arrayLength ctorNames) out in
+  0
+
+addTypeAllCtorsGo minfo typeName ctorNames i n out =
+  if i >= n then 0
+  else
+    let cn = arrayGet ctorNames i in
+    let _ =
+      if mapHas minfo.miExpCtor cn then
+        let ce = mapGet minfo.miExpCtor cn 0 in
+        if ce.eTypeName == typeName then appendEntry out cn ce else 0
+      else 0
+    in
+    addTypeAllCtorsGo minfo typeName ctorNames (i + 1) n out
+
+addTypeListCtors minfo typeName ctorNames list out =
+  let _ = addTypeListCtorsGo minfo typeName ctorNames list 0 (arrayLength list) out in
+  0
+
+addTypeListCtorsGo minfo typeName ctorNames list i n out =
+  if i >= n then 0
+  else
+    let cn = arrayGet list i in
+    let _ =
+      if mapHas minfo.miExpCtor cn && arrayHasStr ctorNames cn == 1 then
+        let ce = mapGet minfo.miExpCtor cn 0 in
+        if ce.eTypeName == typeName then appendEntry out cn ce
+        else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ typeName ++ "." ++ cn ++ "'")
+      else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ typeName ++ "." ++ cn ++ "'")
+    in
+    addTypeListCtorsGo minfo typeName ctorNames list (i + 1) n out
+
+-- ---------------- name helpers ----------------
+
+stringContainsDot s =
+  charInString s 46 == 1
+
+splitDots s =
+  let out = arrayNew () in
+  let start = arrayNew () in
+  let _ = arrayPush start 0 in
+  let _ = splitDotsGo s 0 (strLength s) start out in
+  out
+
+splitDotsGo s i n start out =
+  if i >= n then
+    let st = arrayGet start 0 in
+    let _ = arrayPush out (strSubstring st (n - st) s) in
+    0
+  else if strAt s i == 46 then
+    let st = arrayGet start 0 in
+    let _ = arrayPush out (strSubstring st (i - st) s) in
+    let _ = arraySet start 0 (i + 1) in
+    splitDotsGo s (i + 1) n start out
+  else
+    splitDotsGo s (i + 1) n start out
+
+joinSegs segs count =
+  let parts = arrayNew () in
+  let _ = joinSegsGo segs count 0 parts in
+  cat (joinWith parts ".")
+
+joinSegsGo segs count i parts =
+  if i >= count then 0
+  else
+    let _ = arrayPush parts (arrayGet segs i) in
+    joinSegsGo segs count (i + 1) parts
+
+lastDottedSegment s =
+  let segs = splitDots s in
+  arrayGet segs (arrayLength segs - 1)
+
+lookupScopeValue name scope =
+  if mapHas scope name then { ok = 1, id = mapGet scope name 0 }
+  else { ok = 0, id = 0 }
+
+resolveCtorName name =
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    resolveQualifiedCtor segs m (m - 1)
+  else
+    if mapHas (rScopeC ()) name then mapGet (rScopeC ()) name 0
+    else rFail ("unknown constructor '" ++ name ++ "'")
+
+resolveQualifiedCtor segs m k =
+  if k < 1 then rFail "unknown module qualifier in constructor"
+  else
+    let cand = joinSegs segs k in
+    if mapHas (rQuals ()) cand then
+      let minfo = mapGet (rQuals ()) cand 0 in
+      let member = arrayGet segs k in
+      lookupCtorExport minfo member
+    else resolveQualifiedCtor segs m (k - 1)
+
+arraySliceFrom arr start =
+  let out = arrayNew () in
+  let _ = copyArrayRange arr start (arrayLength arr) out in
+  out
+
+lookupSimpleCtor name =
+  if mapHas (rScopeC ()) name then mapGet (rScopeC ()) name 0
+  else if name == "Cons" && mapHas (rScopeC ()) "::" then mapGet (rScopeC ()) "::" 0
+  else rFail ("constructor '" ++ name ++ "' is not in scope")
+
+lookupConsCtor () = lookupSimpleCtor "Cons"
+lookupNilCtor () = lookupSimpleCtor "Nil"
+lookupUnitCtor () = lookupSimpleCtor "Unit"
+
+-- ---------------- pattern resolution ----------------
+
+resolvePat pat scope seen =
+  if pat.k == pWild then { k = pWild }
+  else if pat.k == pVar then
+    let name = pat.name in
+    let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
+    let vid = freshVarId () in
+    let _ = mapSet seen name 1 in
+    let _ = mapSet scope name vid in
+    { k = pVar, id = vid, name = name }
+  else if pat.k == pInt then { k = pInt, v = pat.v }
+  else if pat.k == pString then { k = pString, v = pat.v }
+  else if pat.k == pUnit then
+    let ci = lookupUnitCtor () in
+    { k = pCon, cid = ci.ciId, name = "Unit", args = arrayNew () }
+  else if pat.k == pCon then
+    let ci = resolveCtorName pat.name in
+    let args = pat.args in
+    let _ = if ci.ciArity != arrayLength args then rFail ("constructor '" ++ pat.name ++ "' expects " ++ strFromInt ci.ciArity ++ " args") else 0 in
+    let rargs = arrayNew () in
+    let _ = resolvePatList args 0 (arrayLength args) scope seen rargs in
+    { k = pCon, cid = ci.ciId, name = ci.ciName, args = rargs }
+  else if pat.k == pList then
+    let nil = lookupNilCtor () in
+    let cons = lookupConsCtor () in
+    let _ = if cons.ciArity != 2 then rFail "list cons constructor must have arity 2" else 0 in
+    let items = pat.items in
+    let ritems = arrayNew () in
+    let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
+    let resBox = arrayNew () in
+    let _ = arrayPush resBox { k = pCon, cid = nil.ciId, name = nil.ciName, args = arrayNew () } in
+    let _ = buildPatList ritems (arrayLength ritems - 1) cons resBox in
+    arrayGet resBox 0
+  else if pat.k == pCons then
+    let cons = lookupConsCtor () in
+    let _ = if cons.ciArity != 2 then rFail "list cons constructor must have arity 2" else 0 in
+    let h = resolvePat pat.head scope seen in
+    let t = resolvePat pat.tail scope seen in
+    let args = arrayNew () in
+    let _ = arrayPush args h in
+    let _ = arrayPush args t in
+    { k = pCon, cid = cons.ciId, name = cons.ciName, args = args }
+  else if pat.k == pTuple then
+    let items = pat.items in
+    let ritems = arrayNew () in
+    let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
+    { k = pTuple, items = ritems }
+  else if pat.k == pRecord then
+    let fields = pat.fields in
+    let rfields = arrayNew () in
+    let _ = resolveRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
+    { k = pRecord, fields = rfields, open = pat.open }
+  else if pat.k == pAs then
+    let name = pat.name in
+    if name == "_" then
+      let inner = resolvePat pat.pat scope seen in
+      { k = pAs, id = 0 - 1, name = "_", pat = inner }
+    else
+      let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
+      let vid = freshVarId () in
+      let _ = mapSet seen name 1 in
+      let _ = mapSet scope name vid in
+      let inner = resolvePat pat.pat scope seen in
+      { k = pAs, id = vid, name = name, pat = inner }
+  else rFail "unsupported pattern"
+
+resolvePatList pats i n scope seen out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolvePat (arrayGet pats i) scope seen) in
+    resolvePatList pats (i + 1) n scope seen out
+
+buildPatList ritems i cons resBox =
+  if i < 0 then 0
+  else
+    let item = arrayGet ritems i in
+    let args = arrayNew () in
+    let _ = arrayPush args item in
+    let _ = arrayPush args (arrayGet resBox 0) in
+    let _ = arraySet resBox 0 { k = pCon, cid = cons.ciId, name = cons.ciName, args = args } in
+    buildPatList ritems (i - 1) cons resBox
+
+resolveRecordPatFields fields i n scope seen out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let fid = fieldId f.label in
+    let rp = resolvePat f.pat scope seen in
+    let _ = arrayPush out { fid = fid, label = f.label, pat = rp } in
+    resolveRecordPatFields fields (i + 1) n scope seen out
+
+-- ---------------- expression resolution ----------------
+
+resolveExpr e scope =
+  if e.k == eInt then { k = rInt, v = e.v }
+  else if e.k == eString then resolveString e.parts scope
+  else if e.k == eUnit then
+    let ci = lookupUnitCtor () in
+    { k = rConRef, ctor = ci }
+  else if e.k == eVar then resolveVar e.name scope
+  else if e.k == eProj then resolveProj e scope
+  else if e.k == eTuple then
+    let items = e.items in
+    let ritems = arrayNew () in
+    let _ = resolveExprList items 0 (arrayLength items) scope ritems in
+    { k = rTuple, items = ritems }
+  else if e.k == eList then resolveList e.items scope
+  else if e.k == eCons then
+    let cons = lookupConsCtor () in
+    let h = resolveExpr e.head scope in
+    let t = resolveExpr e.tail scope in
+    let args = arrayNew () in
+    let _ = arrayPush args h in
+    let _ = arrayPush args t in
+    { k = rApp, fn = { k = rConRef, ctor = cons }, args = args }
+  else if e.k == eRecord then resolveRecord e.fields scope
+  else if e.k == eRecordUpdate then resolveRecordUpdate e scope
+  else if e.k == eApp then resolveApp e scope
+  else if e.k == eIf then
+    { k = rIf, cond = resolveExpr e.cond scope, thenE = resolveExpr e.thenE scope, elseE = resolveExpr e.elseE scope }
+  else if e.k == eCase then resolveCaseEx e scope
+  else if e.k == eLet then resolveLetCall e.bindings e.body scope
+  else if e.k == eLam then resolveLambda e.params e.body scope
+  else if e.k == eBinOp then
+    let op = e.op in
+    let ok = op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" || op == "++" in
+    let _ = if ok then 0 else rFail ("unsupported operator '" ++ op ++ "'") in
+    { k = rBinOp, op = op, lhs = resolveExpr e.lhs scope, rhs = resolveExpr e.rhs scope }
+  else if e.k == eUnary then
+    let _ = if e.op != "-" then rFail ("unsupported unary operator '" ++ e.op ++ "'") else 0 in
+    { k = rUnOp, op = e.op, operand = resolveExpr e.operand scope }
+  else rFail ("unsupported expression " ++ strFromInt e.k)
+
+resolveExprList exprs i n scope out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolveExpr (arrayGet exprs i) scope) in
+    resolveExprList exprs (i + 1) n scope out
+
+resolveString parts scope =
+  let hasInterp = arrayNew () in
+  let _ = arrayPush hasInterp 0 in
+  let _ = checkInterp parts 0 (arrayLength parts) hasInterp in
+  if arrayGet hasInterp 0 == 0 then
+    let out = arrayNew () in
+    let _ = joinParts parts 0 (arrayLength parts) out in
+    { k = rString, v = cat out }
+  else
+    let rparts = arrayNew () in
+    let _ = resolveStringParts parts 0 (arrayLength parts) scope rparts in
+    { k = rInterp, parts = rparts }
+
+checkInterp parts i n box =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then arraySet box 0 1 else 0 in
+    checkInterp parts (i + 1) n box
+
+joinParts parts i n out =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = arrayPush out p.pv in
+    joinParts parts (i + 1) n out
+
+resolveStringParts parts i n scope out =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ =
+      if p.pk == 0 then arrayPush out { pk = 0, pv = p.pv }
+      else arrayPush out { pk = 1, pv = resolveExpr p.pv scope }
+    in
+    resolveStringParts parts (i + 1) n scope out
+
+resolveVar name scope =
+  let local = lookupScopeValue name scope in
+  if local.ok == 1 then
+    { k = rVar, id = local.id, name = name }
+  else if mapHas (rScopeV ()) name then
+    resolveValueWrapper name (mapGet (rScopeV ()) name 0)
+  else if mapHas (rScopeC ()) name then
+    { k = rConRef, ctor = mapGet (rScopeC ()) name 0 }
+  else if mapHas gBuiltins name then
+    { k = rBuiltin, info = mapGet gBuiltins name 0 }
+  else rFail ("unbound name '" ++ name ++ "'")
+
+resolveValueWrapper name wrapper =
+  if wrapper.vk == 1 then { k = rTopFn, fn = wrapper.vobj }
+  else { k = rTopVal, val = wrapper.vobj }
+
+flattenProj e fields =
+  if e.k == eProj then
+    let _ = arrayPush fields e.field in
+    flattenProj e.base fields
+  else if e.k == eVar then
+    { ok = 1, head = e.name, fields = arrayReverse fields }
+  else
+    { ok = 0, head = "", fields = arrayNew () }
+
+headResolvable head scope =
+  mapHas scope head == 1 || mapHas (rScopeV ()) head == 1 || mapHas (rScopeC ()) head == 1 || mapHas gBuiltins head == 1
+
+tryResolveQualified e scope =
+  let flat = flattenProj e (arrayNew ()) in
+  if flat.ok == 0 then { found = 0, expr = 0 }
+  else if arrayLength flat.fields == 0 then { found = 0, expr = 0 }
+  else if headResolvable flat.head scope then { found = 0, expr = 0 }
+  else
+    let head = flat.head in
+    let fields = flat.fields in
+    let m = arrayLength fields in
+    tryQualifierChain head fields m m scope
+
+tryQualifierChain head fields m k scope =
+  if k < 1 then { found = 0, expr = 0 }
+  else
+    let candidParts = arrayNew () in
+    let _ = arrayPush candidParts head in
+    let _ = joinSegsGo fields (k - 1) 0 candidParts in
+    let cand = cat (joinWith candidParts ".") in
+    if mapHas (rQuals ()) cand then
+      let minfo = mapGet (rQuals ()) cand 0 in
+      let member = arrayGet fields (k - 1) in
+      let entry = lookupRuntimeExport minfo member in
+      let base = entryToExpr entry in
+      let rest = wrapRemainingProj base fields k m in
+      { found = 1, expr = rest }
+    else
+      tryQualifierChain head fields m (k - 1) scope
+
+entryToExpr entry =
+  if entry.ek == ekValue then resolveValueWrapper "" entry.eObj
+  else { k = rConRef, ctor = entry.eObj }
+
+wrapRemainingProj base fields k m =
+  if k >= m then base
+  else
+    let f = arrayGet fields k in
+    wrapRemainingProj { k = rProj, base = base, fid = fieldId f, label = f } fields (k + 1) m
+
+resolveProj e scope =
+  let q = tryResolveQualified e scope in
+  if q.found == 1 then q.expr
+  else
+    let base = resolveExpr e.base scope in
+    { k = rProj, base = base, fid = fieldId e.field, label = e.field }
+
+resolveList items scope =
+  let nil = lookupNilCtor () in
+  let cons = lookupConsCtor () in
+  let resBox = arrayNew () in
+  let _ = arrayPush resBox { k = rConRef, ctor = nil } in
+  let _ = resolveListBuild items (arrayLength items - 1) scope cons resBox in
+  arrayGet resBox 0
+
+resolveListBuild items i scope cons resBox =
+  if i < 0 then 0
+  else
+    let item = resolveExpr (arrayGet items i) scope in
+    let args = arrayNew () in
+    let _ = arrayPush args item in
+    let _ = arrayPush args (arrayGet resBox 0) in
+    let _ = arraySet resBox 0 { k = rApp, fn = { k = rConRef, ctor = cons }, args = args } in
+    resolveListBuild items (i - 1) scope cons resBox
+
+resolveRecord fields scope =
+  let rfields = arrayNew () in
+  let _ = resolveRecordFields fields 0 (arrayLength fields) scope rfields in
+  { k = rRecord, fields = rfields }
+
+resolveRecordFields fields i n scope out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let fid = fieldId f.label in
+    let rval = resolveExpr f.val scope in
+    let _ = arrayPush out { fid = fid, label = f.label, val = rval } in
+    resolveRecordFields fields (i + 1) n scope out
+
+resolveRecordUpdate e scope =
+  let base = resolveExpr e.base scope in
+  let fields = e.fields in
+  let rfields = arrayNew () in
+  let _ = resolveRecordUpdateFields fields 0 (arrayLength fields) scope rfields in
+  { k = rRecordUpdate, base = base, fields = rfields }
+
+resolveRecordUpdateFields fields i n scope out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let fid = fieldId f.label in
+    let rval = resolveExpr f.val scope in
+    let _ = arrayPush out { fid = fid, label = f.label, val = rval } in
+    resolveRecordUpdateFields fields (i + 1) n scope out
+
+resolveApp e scope =
+  let fn = resolveExpr e.fn scope in
+  let args = e.args in
+  let rargs = arrayNew () in
+  let _ = resolveExprList args 0 (arrayLength args) scope rargs in
+  if fn.k == rBuiltin then
+    let _ = if arrayLength rargs != fn.info.biArity then rFail ("builtin '" ++ fn.info.biName ++ "' expects " ++ strFromInt fn.info.biArity ++ " args") else 0 in
+    { k = rApp, fn = fn, args = rargs }
+  else
+    { k = rApp, fn = fn, args = rargs }
+
+resolveCaseEx e scope =
+  let scrut = resolveExpr e.scrut scope in
+  let alts = e.alts in
+  let ralts = arrayNew () in
+  let _ = resolveCaseAlts alts 0 (arrayLength alts) scope ralts in
+  { k = rCase, scrut = scrut, alts = ralts }
+
+resolveCaseAlts alts i n scope out =
+  if i >= n then 0
+  else
+    let alt = arrayGet alts i in
+    let newScope = mapCopy scope in
+    let seen = mapNew () in
+    let rpat = resolvePat alt.altPat newScope seen in
+    let rbody = resolveExpr alt.altBody newScope in
+    let _ = arrayPush out { rpat = rpat, rbody = rbody } in
+    resolveCaseAlts alts (i + 1) n scope out
+
+resolveLetCall bindings bodyAst scope =
+  resolveLet bindings 0 (arrayLength bindings) bodyAst scope
+
+resolveLet bindings idx n bodyAst scope =
+  if idx >= n then resolveExpr bodyAst scope
+  else
+    let b = arrayGet bindings idx in
+    if arrayLength b.bparams > 0 then
+      let _ = if b.bpat.k != pVar then rFail "local function binding must name a variable" else 0 in
+      let lam = resolveLambda b.bparams b.bexpr scope in
+      let vid = freshVarId () in
+      let newScope = mapCopy scope in
+      let _ = mapSet newScope b.bpat.name vid in
+      let rest = resolveLet bindings (idx + 1) n bodyAst newScope in
+      { k = rLet, id = vid, rhs = lam, body = rest }
+    else if b.bpat.k == pVar then
+      let vid = freshVarId () in
+      let rhs = resolveExpr b.bexpr scope in
+      let newScope = mapCopy scope in
+      let _ = mapSet newScope b.bpat.name vid in
+      let rest = resolveLet bindings (idx + 1) n bodyAst newScope in
+      { k = rLet, id = vid, rhs = rhs, body = rest }
+    else if b.bpat.k == pWild then
+      let vid = freshVarId () in
+      let rhs = resolveExpr b.bexpr scope in
+      let rest = resolveLet bindings (idx + 1) n bodyAst scope in
+      { k = rLet, id = vid, rhs = rhs, body = rest }
+    else
+      let rhs = resolveExpr b.bexpr scope in
+      let newScope = mapCopy scope in
+      let seen = mapNew () in
+      let rpat = resolvePat b.bpat newScope seen in
+      let rest = resolveLet bindings (idx + 1) n bodyAst newScope in
+      { k = rCase, scrut = rhs, alts = arrayOf ({ rpat = rpat, rbody = rest }) }
+
+resolveLambda params bodyAst scope =
+  let newScope = mapCopy scope in
+  let seen = mapNew () in
+  let paramIds = arrayNew () in
+  let cases = arrayNew () in
+  let _ = resolveLambdaParams params 0 (arrayLength params) newScope seen paramIds cases in
+  let body = resolveExpr bodyAst newScope in
+  let lid = freshLamId () in
+  let wrapped = wrapLambdaCases cases (arrayLength cases - 1) paramIds body in
+  { k = rLam, paramIds = paramIds, body = wrapped, lid = lid }
+
+resolveLambdaParams params i n scope seen paramIds cases =
+  if i >= n then 0
+  else
+    let pat = arrayGet params i in
+    let argId = freshVarId () in
+    let _ = arrayPush paramIds argId in
+    let _ =
+      if pat.k == pVar then
+        let _ = if mapHas seen pat.name then rFail ("duplicate parameter '" ++ pat.name ++ "'") else 0 in
+        let _ = mapSet seen pat.name 1 in
+        mapSet scope pat.name argId
+      else if pat.k == pWild then 0
+      else
+        let rpat = resolvePat pat scope seen in
+        arrayPush cases { argId = argId, rpat = rpat }
+    in
+    resolveLambdaParams params (i + 1) n scope seen paramIds cases
+
+wrapLambdaCases cases i paramIds body =
+  if i < 0 then body
+  else
+    let c = arrayGet cases i in
+    let scrut = { k = rVar, id = c.argId, name = "_param" } in
+    let alt = { rpat = c.rpat, rbody = body } in
+    wrapLambdaCases cases (i - 1) paramIds { k = rCase, scrut = scrut, alts = arrayOf alt }
+
+arrayOf x =
+  let a = arrayNew () in
+  let _ = arrayPush a x in
+  a
+
+-- ---------------------------------------------------------------
+-- Module resolution
+-- ---------------------------------------------------------------
+
+makeValInfo name modName vid =
+  let box = arrayNew () in
+  let _ = arrayPush box 0 in
+  { viId = vid, viName = name, viModule = modName, viExprBox = box, viCName = "get_" ++ strFromInt vid ++ "_" ++ sanitizeC name }
+
+makeFuncInfo name modName arity fid =
+  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
+
+makeModuleInfo name path =
+  { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew () }
+
+pushClauseDecl clausesMap clauseNames decl =
+  if mapHas clausesMap decl.name then
+    arrayPush (mapGet clausesMap decl.name 0) decl
+  else
+    let a = arrayNew () in
+    let _ = arrayPush a decl in
+    let _ = mapSet clausesMap decl.name a in
+    arrayPush clauseNames decl.name
+
+dataExportCtorNames decl ctors =
+  let out = arrayNew () in
+  let _ =
+    if decl.exportFlag == 1 then
+      if decl.exportCtorsKind == 1 then
+        iterateCtorNames ctors 0 (arrayLength ctors) out
+      else if decl.exportCtorsKind == 2 then
+        iterateCtorList ctors 0 (arrayLength ctors) decl.exportCtorList out
+      else 0
+    else 0
+  in
+  out
+
+iterateCtorNames ctors i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet ctors i).cname in
+    iterateCtorNames ctors (i + 1) n out
+
+iterateCtorList ctors i n names out =
+  if i >= n then 0
+  else
+    let cn = (arrayGet ctors i).cname in
+    let _ = if arrayHasStr names cn == 1 then arrayPush out cn else 0 in
+    iterateCtorList ctors (i + 1) n names out
+
+resolveDataDecl info decl =
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew () } in
+  let ctors = decl.ctors in
+  let n = arrayLength ctors in
+  let _ = resolveDataCtors info tinfo ctors 0 n in
+  let exportedNames = dataExportCtorNames decl ctors in
+  let _ =
+    if decl.exportFlag == 1 then
+      let _ = exportCtorNames info decl.name exportedNames in
+      addExport info decl.name (exportEntry ekType tinfo decl.name exportedNames)
+    else 0
+  in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  0
+
+resolveDataCtors info tinfo ctors i n =
+  if i >= n then 0
+  else
+    let cd = arrayGet ctors i in
+    let _ = if mapHas info.miLocalCtor cd.cname then rFail ("duplicate constructor '" ++ cd.cname ++ "'") else 0 in
+    let cid = freshCtorId () in
+    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity } in
+    let _ = mapSet info.miLocalCtor cd.cname ci in
+    let _ = mapSet (rScopeC ()) cd.cname ci in
+    let _ = arrayPush gCtors ci in
+    let _ = arrayPush tinfo.tiCtors cd.cname in
+    resolveDataCtors info tinfo ctors (i + 1) n
+
+exportCtorNames info typeName names =
+  let _ = exportCtorNamesGo info typeName names 0 (arrayLength names) in
+  0
+
+exportCtorNamesGo info typeName names i n =
+  if i >= n then 0
+  else
+    let cn = arrayGet names i in
+    let ci = mapGet info.miLocalCtor cn 0 in
+    let _ = addExport info cn (exportEntry ekCtor ci typeName (arrayNew ())) in
+    exportCtorNamesGo info typeName names (i + 1) n
+
+resolveRecordDecl info decl =
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew () } in
+  let fields = decl.fields in
+  let _ = resolveRecordDeclFields tinfo fields 0 (arrayLength fields) in
+  let _ = mapSet info.miLocalType decl.name tinfo in
+  let _ = mapSet (rScopeT ()) decl.name tinfo in
+  let _ = if decl.exportFlag == 1 then addExport info decl.name (exportEntry ekType tinfo decl.name (arrayNew ())) else 0 in
+  0
+
+resolveRecordDeclFields tinfo fields i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush tinfo.tiFields (arrayGet fields i).fname in
+    resolveRecordDeclFields tinfo fields (i + 1) n
+
+sigExportMark sigExport name flag =
+  if mapHas sigExport name then
+    if flag == 1 then mapSet sigExport name 1 else 0
+  else mapSet sigExport name flag
+
+clauseExported sigExport cls name =
+  if mapHas sigExport name && mapGet sigExport name 0 == 1 then 1
+  else anyClauseExported cls 0 (arrayLength cls)
+
+anyClauseExported cls i n =
+  if i >= n then 0
+  else if (arrayGet cls i).exportFlag == 1 then 1
+  else anyClauseExported cls (i + 1) n
+
+resolveModule ast =
+  let _ = setRModule ast.mName ast.mPath in
+  let info = makeModuleInfo ast.mName ast.mPath in
+  let autoPrelude = arrayNew () in
+  let _ = arrayPush autoPrelude 0 in
+  let _ =
+    if ast.mName != "Prelude" then
+      let pinfo = mapGet gModulesInfo "Prelude" 0 in
+      let _ = bindAllExports pinfo in
+      let _ = mapSet (rQuals ()) "Prelude" pinfo in
+      arraySet autoPrelude 0 1
+    else 0
+  in
+  let decls = ast.mDecls in
+  let _ = processImports ast decls 0 (arrayLength decls) info (arrayGet autoPrelude 0) in
+  let clausesMap = mapNew () in
+  let clauseNames = arrayNew () in
+  let sigExport = mapNew () in
+  let _ = collectLocalDecls decls 0 (arrayLength decls) info clausesMap clauseNames sigExport in
+  let localRaw = mapNew () in
+  let localRawNames = arrayNew () in
+  let _ = createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames in
+  let _ = resolveLocalBodies localRawNames localRaw in
+  let _ = mapSet gModulesInfo ast.mName info in
+  arrayPush gModules ast
+
+processImports ast decls i n info autoPrelude =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ = if d.k == dImport then handleOneImport ast d info autoPrelude else 0 in
+    processImports ast decls (i + 1) n info autoPrelude
+
+handleOneImport ast d info autoPrelude =
+  if d.module == "Prelude" && autoPrelude == 1 then
+    let pinfo = mapGet gModulesInfo "Prelude" 0 in
+    let _ = if d.alias != "" then mapSet (rQuals ()) d.alias pinfo else 0 in
+    let _ = mapSet (rQuals ()) "Prelude" pinfo in
+    let _ = if d.exportFlag == 1 then
+      let entries = selectEntries pinfo d.hasItems d.items in
+      addExportEntries info entries
+    else 0 in
+    0
+  else
+    let minfo =
+      if mapHas gModulesInfo d.module then mapGet gModulesInfo d.module 0
+      else rFail ("module '" ++ d.module ++ "' was not loaded")
+    in
+    let entries = selectEntries minfo d.hasItems d.items in
+    let _ = if d.exportFlag == 1 then addExportEntries info entries else 0 in
+    let _ = if d.qualifiedOnly == 0 then bindEntries entries else 0 in
+    let _ = if d.alias != "" then mapSet (rQuals ()) d.alias minfo else 0 in
+    let _ = mapSet (rQuals ()) d.module minfo in
+    let last = lastDottedSegment d.module in
+    let _ = if mapHas (rQuals ()) last then 0 else mapSet (rQuals ()) last minfo in
+    0
+
+collectLocalDecls decls i n info clausesMap clauseNames sigExport =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == dData then resolveDataDecl info d
+      else if d.k == dRecord then resolveRecordDecl info d
+      else if d.k == dSig then sigExportMark sigExport d.name d.exportFlag
+      else if d.k == dClause then pushClauseDecl clausesMap clauseNames d
+      else 0
+    in
+    collectLocalDecls decls (i + 1) n info clausesMap clauseNames sigExport
+
+createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames =
+  let _ = createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames 0 (arrayLength clauseNames) in
+  0
+
+createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames i n =
+  if i >= n then 0
+  else
+    let name = arrayGet clauseNames i in
+    let cls = mapGet clausesMap name 0 in
+    let first = arrayGet cls 0 in
+    let arity = arrayLength first.pats in
+    let _ = checkClauseArity name cls 0 (arrayLength cls) arity in
+    let exported = clauseExported sigExport cls name in
+    let _ =
+      if arity == 0 then
+        let _ = if arrayLength cls > 1 then rFail ("value '" ++ name ++ "' has multiple defining clauses") else 0 in
+        let vi = makeValInfo name (rName ()) (freshValId ()) in
+        let wrapper = wrapVal vi in
+        let _ = mapSet info.miLocalVal name wrapper in
+        let _ = mapSet (rScopeV ()) name wrapper in
+        let _ = arrayPush gVals vi in
+        let _ = mapSet localRaw name { lrKind = 0, lrEnt = vi, lrClauses = cls } in
+        let _ = arrayPush localRawNames name in
+        let _ = if exported == 1 then addExport info name (exportEntry ekValue wrapper "" (arrayNew ())) else 0 in
+        0
+      else
+        let fi = makeFuncInfo name (rName ()) arity (freshFnId ()) in
+        let wrapper = wrapFunc fi in
+        let _ = mapSet info.miLocalVal name wrapper in
+        let _ = mapSet (rScopeV ()) name wrapper in
+        let _ = arrayPush gFuncs fi in
+        let _ = mapSet localRaw name { lrKind = 1, lrEnt = fi, lrClauses = cls } in
+        let _ = arrayPush localRawNames name in
+        let _ = if exported == 1 then addExport info name (exportEntry ekValue wrapper "" (arrayNew ())) else 0 in
+        0
+    in
+    createLocalValuesGo info clauseNames clausesMap sigExport localRaw localRawNames (i + 1) n
+
+checkClauseArity name cls i n arity =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let _ = if arrayLength c.pats != arity then rFail ("clauses of '" ++ name ++ "' have different arity") else 0 in
+    checkClauseArity name cls (i + 1) n arity
+
+resolveLocalBodies localRawNames localRaw =
+  let _ = resolveLocalBodiesGo localRawNames localRaw 0 (arrayLength localRawNames) in
+  0
+
+resolveLocalBodiesGo localRawNames localRaw i n =
+  if i >= n then 0
+  else
+    let name = arrayGet localRawNames i in
+    let raw = mapGet localRaw name 0 in
+    let _ =
+      if raw.lrKind == 0 then
+        let vi = raw.lrEnt in
+        let cls = raw.lrClauses in
+        let expr = resolveExpr (arrayGet cls 0).body (mapNew ()) in
+        arraySet vi.viExprBox 0 expr
+      else
+        resolveFuncClauses raw.lrEnt raw.lrClauses 0 (arrayLength raw.lrClauses)
+    in
+    resolveLocalBodiesGo localRawNames localRaw (i + 1) n
+
+resolveFuncClauses fi cls i n =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let scope = mapNew () in
+    let seen = mapNew () in
+    let rpats = arrayNew () in
+    let _ = resolvePatList c.pats 0 (arrayLength c.pats) scope seen rpats in
+    let body = resolveExpr c.body scope in
+    let _ = arrayPush fi.fiClauses { rcPats = rpats, rcBody = body } in
+    resolveFuncClauses fi cls (i + 1) n
+
+-- ---------------------------------------------------------------
+-- Program finalize
+-- ---------------------------------------------------------------
+
+-- gProgMeta slots: 0 mainKind(1 fn,2 val), 1 mainEntity, 2 True id, 3 False id, 4 Unit id
+gProgMeta = arrayNew ()
+
+finalizeProgram () =
+  let entryInfo =
+    if mapHas gModulesInfo (entryModuleName ()) then mapGet gModulesInfo (entryModuleName ()) 0
+    else fail "entry module not resolved"
+  in
+  let _ = if mapHas entryInfo.miLocalVal "main" then 0 else fail "entry module has no 'main'" in
+  let w = mapGet entryInfo.miLocalVal "main" 0 in
+  let _ =
+    if w.vk == 1 then
+      let fi = w.vobj in
+      let _ = if fi.fiArity > 1 then fail "main must be a value or unary function" else 0 in
+      let _ = arrayEnsureSet gProgMeta 0 1 in
+      arrayEnsureSet gProgMeta 1 fi
+    else
+      let vi = w.vobj in
+      let _ = arrayEnsureSet gProgMeta 0 2 in
+      arrayEnsureSet gProgMeta 1 vi
+  in
+  let pinfo = mapGet gModulesInfo "Prelude" 0 in
+  let pctors = pinfo.miLocalCtor in
+  let _ = if mapHas pctors "True" && mapHas pctors "False" && mapHas pctors "Unit" then 0 else fail "prelude must define Unit, True, and False constructors" in
+  let _ = arrayEnsureSet gProgMeta 2 (mapGet pctors "True" 0).ciId in
+  let _ = arrayEnsureSet gProgMeta 3 (mapGet pctors "False" 0).ciId in
+  arrayEnsureSet gProgMeta 4 (mapGet pctors "Unit" 0).ciId
+
+resolveProject () =
+  let _ = resolveAllModules 0 (arrayLength gLoadOrder) in
+  finalizeProgram ()
+
+resolveAllModules i n =
+  if i >= n then 0
+  else
+    let _ = resolveModule (arrayGet gLoadOrder i) in
+    resolveAllModules (i + 1) n
+
+-- ---------------------------------------------------------------
+-- Codegen
+-- ---------------------------------------------------------------
+
+-- gCg slots: 0 tmpCounter, 1 lambdaJobs (array indexed by lid)
+makeCg () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  a
+
+gCg = makeCg ()
+cgTmp () = arrayGet gCg 0
+cgSetTmp v = arraySet gCg 0 v
+cgJobs () = arrayGet gCg 1
+
+freshTmp () =
+  let old = cgTmp () in
+  let next = old + 1 in
+  let _ = cgSetTmp next in
+  "vn_t" ++ strFromInt next
+
+metaMainKind () = arrayGet gProgMeta 0
+metaMainEntity () = arrayGet gProgMeta 1
+metaTrueId () = arrayGet gProgMeta 2
+metaFalseId () = arrayGet gProgMeta 3
+metaUnitId () = arrayGet gProgMeta 4
+
+cStrLit s =
+  let out = arrayNew () in
+  let _ = arrayPush out "\"" in
+  let _ = cStrLitGo s 0 (strLength s) out in
+  let _ = arrayPush out "\"" in
+  cat out
+
+cStrLitGo s i n out =
+  if i >= n then 0
+  else
+    let ch = strAt s i in
+    let piece =
+      if ch == 34 then "\\\""
+      else if ch == 92 then "\\\\"
+      else if ch == 10 then "\\n"
+      else if ch == 13 then "\\r"
+      else if ch == 9 then "\\t"
+      else if ch >= 32 && ch < 127 then strFromCode ch
+      else octal3 ch
+    in
+    let _ = arrayPush out piece in
+    cStrLitGo s (i + 1) n out
+
+cStrLen s = strLength s
+
+joinComma arr = cat (joinWith arr ", ")
+
+-- ---------------- free variables ----------------
+
+markIds ids m val =
+  let _ = markIdsGo ids m val 0 (arrayLength ids) in
+  0
+
+markIdsGo ids m val i n =
+  if i >= n then 0
+  else
+    let k = strFromInt (arrayGet ids i) in
+    let _ = if val == 0 then mapRemove m k else mapSet m k 1 in
+    markIdsGo ids m val (i + 1) n
+
+patBoundIds pat =
+  let out = arrayNew () in
+  let _ = patBoundIdsGo pat out in
+  out
+
+patBoundIdsGo pat out =
+  if pat.k == pVar then
+    arrayPush out pat.id
+  else if pat.k == pAs then
+    let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
+    patBoundIdsGo pat.pat out
+  else if pat.k == pCon then
+    patBoundIdsList pat.args out 0 (arrayLength pat.args)
+  else if pat.k == pTuple then
+    patBoundIdsList pat.items out 0 (arrayLength pat.items)
+  else if pat.k == pRecord then
+    patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields)
+  else 0
+
+patBoundIdsList pats out i n =
+  if i >= n then 0
+  else
+    let _ = patBoundIdsGo (arrayGet pats i) out in
+    patBoundIdsList pats out (i + 1) n
+
+patBoundIdsRecord fields out i n =
+  if i >= n then 0
+  else
+    let _ = patBoundIdsGo (arrayGet fields i).pat out in
+    patBoundIdsRecord fields out (i + 1) n
+
+freeIdsOf expr =
+  let free = mapNew () in
+  let bound = mapNew () in
+  let _ = fvWalk expr bound free in
+  let out = arrayNew () in
+  let maxId = arrayGet gCounters 3 in
+  let _ = freeScan free 0 maxId out in
+  out
+
+freeScan free i maxId out =
+  if i >= maxId then 0
+  else
+    let _ = if mapHas free (strFromInt i) then arrayPush out i else 0 in
+    freeScan free (i + 1) maxId out
+
+fvWalk e bound free =
+  if e.k == rVar then
+    let k = strFromInt e.id in
+    if mapHas bound k then 0 else mapSet free k 1
+  else if e.k == rInterp then
+    fvWalkInterp e.parts bound free 0 (arrayLength e.parts)
+  else if e.k == rApp then
+    let _ = fvWalk e.fn bound free in
+    fvWalkExprs e.args bound free 0 (arrayLength e.args)
+  else if e.k == rLet then
+    let _ = fvWalk e.rhs bound free in
+    let k = strFromInt e.id in
+    let _ = mapSet bound k 1 in
+    let _ = fvWalk e.body bound free in
+    mapRemove bound k
+  else if e.k == rIf then
+    let _ = fvWalk e.cond bound free in
+    let _ = fvWalk e.thenE bound free in
+    fvWalk e.elseE bound free
+  else if e.k == rCase then
+    let _ = fvWalk e.scrut bound free in
+    fvWalkAlts e.alts bound free 0 (arrayLength e.alts)
+  else if e.k == rLam then
+    let ids = e.paramIds in
+    let _ = markIds ids bound 1 in
+    let _ = fvWalk e.body bound free in
+    markIds ids bound 0
+  else if e.k == rRecord then
+    fvWalkFieldVals e.fields bound free 0 (arrayLength e.fields)
+  else if e.k == rRecordUpdate then
+    let _ = fvWalk e.base bound free in
+    fvWalkFieldVals e.fields bound free 0 (arrayLength e.fields)
+  else if e.k == rProj then
+    fvWalk e.base bound free
+  else if e.k == rTuple then
+    fvWalkExprs e.items bound free 0 (arrayLength e.items)
+  else if e.k == rBinOp then
+    let _ = fvWalk e.lhs bound free in
+    fvWalk e.rhs bound free
+  else if e.k == rUnOp then
+    fvWalk e.operand bound free
+  else 0
+
+fvWalkInterp parts bound free i n =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then fvWalk p.pv bound free else 0 in
+    fvWalkInterp parts bound free (i + 1) n
+
+fvWalkExprs exprs bound free i n =
+  if i >= n then 0
+  else
+    let _ = fvWalk (arrayGet exprs i) bound free in
+    fvWalkExprs exprs bound free (i + 1) n
+
+fvWalkAlts alts bound free i n =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let ids = patBoundIds a.rpat in
+    let _ = markIds ids bound 1 in
+    let _ = fvWalk a.rbody bound free in
+    let _ = markIds ids bound 0 in
+    fvWalkAlts alts bound free (i + 1) n
+
+fvWalkFieldVals fields bound free i n =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = fvWalk f.val bound free in
+    fvWalkFieldVals fields bound free (i + 1) n
+
+-- ---------------- lambda collection ----------------
+
+collectLambdas () =
+  let _ = collectOverFuncs 0 (arrayLength gFuncs) in
+  let _ = collectOverVals 0 (arrayLength gVals) in
+  0
+
+collectOverFuncs fiIdx n =
+  if fiIdx >= n then 0
+  else
+    let fi = arrayGet gFuncs fiIdx in
+    let cls = fi.fiClauses in
+    let _ = collectOverClauses cls 0 (arrayLength cls) in
+    collectOverFuncs (fiIdx + 1) n
+
+collectOverClauses cls i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet cls i).rcBody in
+    collectOverClauses cls (i + 1) n
+
+collectOverVals viIdx n =
+  if viIdx >= n then 0
+  else
+    let vi = arrayGet gVals viIdx in
+    let _ = collectExpr (arrayGet vi.viExprBox 0) in
+    collectOverVals (viIdx + 1) n
+
+collectExpr e =
+  let _ =
+    if e.k == rLam then
+      let job = { ljLid = e.lid, ljParams = e.paramIds, ljBody = e.body, ljFree = freeIdsOf e, ljCName = "fn_lam_" ++ strFromInt e.lid } in
+      arrayEnsureSet (cgJobs ()) e.lid job
+    else 0
+  in
+  let _ =
+    if e.k == rInterp then collectExprsInterp e.parts 0 (arrayLength e.parts)
+    else if e.k == rApp then
+      let _ = collectExpr e.fn in
+      collectExprs e.args 0 (arrayLength e.args)
+    else if e.k == rLet then
+      let _ = collectExpr e.rhs in
+      collectExpr e.body
+    else if e.k == rIf then
+      let _ = collectExpr e.cond in
+      let _ = collectExpr e.thenE in
+      collectExpr e.elseE
+    else if e.k == rCase then
+      let _ = collectExpr e.scrut in
+      collectOverCaseAlts e.alts 0 (arrayLength e.alts)
+    else if e.k == rLam then
+      collectExpr e.body
+    else if e.k == rRecord then
+      collectOverFieldVals e.fields 0 (arrayLength e.fields)
+    else if e.k == rRecordUpdate then
+      let _ = collectExpr e.base in
+      collectOverFieldVals e.fields 0 (arrayLength e.fields)
+    else if e.k == rProj then collectExpr e.base
+    else if e.k == rTuple then collectExprs e.items 0 (arrayLength e.items)
+    else if e.k == rBinOp then
+      let _ = collectExpr e.lhs in
+      collectExpr e.rhs
+    else if e.k == rUnOp then collectExpr e.operand
+    else 0
+  in
+  0
+
+collectExprsInterp parts i n =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then collectExpr p.pv else 0 in
+    collectExprsInterp parts (i + 1) n
+
+collectExprs arr i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet arr i) in
+    collectExprs arr (i + 1) n
+
+collectOverCaseAlts alts i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet alts i).rbody in
+    collectOverCaseAlts alts (i + 1) n
+
+collectOverFieldVals fields i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet fields i).val in
+    collectOverFieldVals fields (i + 1) n
+
+-- ---------------- pattern code generation ----------------
+
+emitPats pats vals success i =
+  if i >= arrayLength pats then success ++ "\n"
+  else
+    let rest = emitPats pats vals success (i + 1) in
+    emitPat (arrayGet pats i) (arrayGet vals i) rest
+
+emitPat pat val rest =
+  if pat.k == pWild then rest
+  else if pat.k == pVar then
+    "Val v_" ++ strFromInt pat.id ++ " = " ++ val ++ ";\n" ++ rest
+  else if pat.k == pAs then
+    if pat.id >= 0 then
+      let decl = "Val v_" ++ strFromInt pat.id ++ " = " ++ val ++ ";\n" in
+      decl ++ emitPat pat.pat val rest
+    else emitPat pat.pat val rest
+  else if pat.k == pInt then
+    "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
+  else if pat.k == pString then
+    let lit = cStrLit pat.v in
+    let len = cStrLen pat.v in
+    "if (rt_is_str(" ++ val ++ ") && rt_str_eq_cstr(" ++ val ++ ", " ++ lit ++ ", " ++ strFromInt len ++ ")) {\n" ++ rest ++ "}\n"
+  else if pat.k == pCon then
+    let args = pat.args in
+    let n = arrayLength args in
+    let temps = arrayNew () in
+    let decls = arrayNew () in
+    let _ = emitPatConFields val n temps decls in
+    let inner = if n == 0 then rest ++ "\n" else emitPats args temps rest 0 in
+    "if (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt pat.cid ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+  else if pat.k == pTuple then
+    let items = pat.items in
+    let n = arrayLength items in
+    let temps = arrayNew () in
+    let decls = arrayNew () in
+    let _ = emitPatTupleFields val n temps decls in
+    let inner = if n == 0 then rest ++ "\n" else emitPats items temps rest 0 in
+    "if (rt_is_pair(" ++ val ++ ") && rt_pair_count(" ++ val ++ ") == " ++ strFromInt n ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+  else if pat.k == pRecord then
+    let fields = pat.fields in
+    let n = arrayLength fields in
+    let conds = arrayNew () in
+    let _ = arrayPush conds ("rt_is_rec(" ++ val ++ ")") in
+    let _ = if pat.open == 0 then arrayPush conds ("rt_rec_count(" ++ val ++ ") == " ++ strFromInt n) else 0 in
+    let subpats = arrayNew () in
+    let temps = arrayNew () in
+    let decls = arrayNew () in
+    let _ = emitPatRecordFields val fields 0 n conds subpats temps decls in
+    let condStr = cat (joinWith conds " && ") in
+    let inner = if n == 0 then rest ++ "\n" else emitPats subpats temps rest 0 in
+    "if (" ++ condStr ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+  else rest
+
+emitPatConFields val n temps decls =
+  let _ = emitPatConFieldsGo val n temps decls 0 in
+  0
+
+emitPatConFieldsGo val n temps decls i =
+  if i >= n then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush decls ("Val " ++ t ++ " = rt_adt_field(" ++ val ++ ", " ++ strFromInt i ++ ");\n") in
+    emitPatConFieldsGo val n temps decls (i + 1)
+
+emitPatTupleFields val n temps decls =
+  let _ = emitPatTupleFieldsGo val n temps decls 0 in
+  0
+
+emitPatTupleFieldsGo val n temps decls i =
+  if i >= n then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush decls ("Val " ++ t ++ " = rt_pair_field(" ++ val ++ ", " ++ strFromInt i ++ ");\n") in
+    emitPatTupleFieldsGo val n temps decls (i + 1)
+
+emitPatRecordFields val fields i n conds subpats temps decls =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = arrayPush conds ("rt_rec_has(" ++ val ++ ", " ++ strFromInt f.fid ++ ")") in
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush subpats f.pat in
+    let _ = arrayPush decls ("Val " ++ t ++ " = rt_rec_get(" ++ val ++ ", " ++ strFromInt f.fid ++ ");\n") in
+    emitPatRecordFields val fields (i + 1) n conds subpats temps decls
+
+emitMatch scrutExprs patsList bodies =
+  let out = arrayNew () in
+  let _ = arrayPush out "({\n" in
+  let temps = arrayNew () in
+  let _ = emitMatchScruts scrutExprs 0 (arrayLength scrutExprs) temps out in
+  let result = freshTmp () in
+  let matched = freshTmp () in
+  let _ = arrayPush out ("Val " ++ result ++ " = 0;\n") in
+  let _ = arrayPush out ("int " ++ matched ++ " = 0;\n") in
+  let _ = emitMatchAlts patsList bodies 0 (arrayLength patsList) temps matched result out in
+  let _ = arrayPush out ("if (!" ++ matched ++ ") rt_match_fail();\n") in
+  let _ = arrayPush out (result ++ ";\n") in
+  let _ = arrayPush out "})" in
+  cat out
+
+emitMatchScruts exprs i n temps out =
+  if i >= n then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush out ("Val " ++ t ++ " = " ++ emitExpr (arrayGet exprs i) ++ ";\n") in
+    emitMatchScruts exprs (i + 1) n temps out
+
+emitMatchAlts patsList bodies i n temps matched result out =
+  if i >= n then 0
+  else
+    let pats = arrayGet patsList i in
+    let bodyC = emitExpr (arrayGet bodies i) in
+    let success = matched ++ " = 1;\n" ++ result ++ " = " ++ bodyC ++ ";\n" in
+    let code = emitPats pats temps success 0 in
+    let _ = arrayPush out ("if (!" ++ matched ++ ") {\n") in
+    let _ = arrayPush out code in
+    let _ = arrayPush out "}\n" in
+    emitMatchAlts patsList bodies (i + 1) n temps matched result out
+
+-- ---------------- expression code generation ----------------
+
+emitArgsTemps args =
+  let names = arrayNew () in
+  let decls = arrayNew () in
+  let _ = emitArgsTempsGo args 0 (arrayLength args) names decls in
+  { names = names, decls = cat decls }
+
+emitArgsTempsGo args i n names decls =
+  if i >= n then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush names t in
+    let _ = arrayPush decls ("Val " ++ t ++ " = " ++ emitExpr (arrayGet args i) ++ ";\n") in
+    emitArgsTempsGo args (i + 1) n names decls
+
+argsArrayExpr names =
+  if arrayLength names == 0 then "NULL"
+  else "(Val[]){" ++ joinComma names ++ "}"
+
+emitBuiltinCall info args =
+  let et = emitArgsTemps args in
+  let call = info.biCfunc ++ "(" ++ joinComma et.names ++ ")" in
+  let expr =
+    if info.biResult == rbBool then "vn_bool(" ++ call ++ ")"
+    else if info.biResult == rbUnit then call ++ ";\n" ++ "g_ctor_" ++ strFromInt (metaUnitId ())
+    else call
+  in
+  "({\n" ++ et.decls ++ expr ++ ";\n})"
+
+emitCallTopFn fi args =
+  let et = emitArgsTemps args in
+  "({\n" ++ et.decls ++ fi.fiCName ++ "(NULL, " ++ argsArrayExpr et.names ++ ");\n})"
+
+emitCallCtor ci args =
+  if ci.ciArity == 0 then
+    "g_ctor_" ++ strFromInt ci.ciId
+  else
+    let et = emitArgsTemps args in
+    "({\n" ++ et.decls ++ "rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", (Val[]){" ++ joinComma et.names ++ "});\n})"
+
+emitGenericCall fn args =
+  let callee = emitExpr fn in
+  let calleeT = freshTmp () in
+  let et = emitArgsTemps args in
+  "({\nVal " ++ calleeT ++ " = " ++ callee ++ ";\n" ++ et.decls ++ "rt_apply(" ++ calleeT ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n})"
+
+emitExpr e =
+  if e.k == rInt then "rt_int((int64_t)" ++ strFromInt e.v ++ "LL)"
+  else if e.k == rString then
+    "rt_str_new(" ++ cStrLit e.v ++ ", " ++ strFromInt (cStrLen e.v) ++ ")"
+  else if e.k == rInterp then emitInterp e.parts
+  else if e.k == rVar then "v_" ++ strFromInt e.id
+  else if e.k == rTopFn then "rt_closure(" ++ e.fn.fiCName ++ ", " ++ strFromInt e.fn.fiArity ++ ", 0, NULL)"
+  else if e.k == rTopVal then e.val.viCName ++ "()"
+  else if e.k == rConRef then
+    let ci = e.ctor in
+    if ci.ciArity == 0 then "g_ctor_" ++ strFromInt ci.ciId
+    else "rt_closure(fn_ctor_" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", 0, NULL)"
+  else if e.k == rBuiltin then
+    fail ("builtin '" ++ e.info.biName ++ "' must be applied directly")
+  else if e.k == rApp then emitApp e
+  else if e.k == rLet then
+    let rhs = emitExpr e.rhs in
+    let body = emitExpr e.body in
+    "({\nVal v_" ++ strFromInt e.id ++ " = " ++ rhs ++ ";\n" ++ body ++ ";\n})"
+  else if e.k == rIf then
+    let cond = emitExpr e.cond in
+    let thenE = emitExpr e.thenE in
+    let elseE = emitExpr e.elseE in
+    "({\nVal vn_c = " ++ cond ++ ";\nrt_is_ctor(vn_c, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ thenE ++ ") : (" ++ elseE ++ ");\n})"
+  else if e.k == rCase then emitCase e
+  else if e.k == rLam then emitLam e
+  else if e.k == rRecord then emitRecord e
+  else if e.k == rRecordUpdate then emitRecordUpdate e
+  else if e.k == rProj then
+    let base = emitExpr e.base in
+    let t = freshTmp () in
+    "({\nVal " ++ t ++ " = " ++ base ++ ";\nrt_rec_get(" ++ t ++ ", " ++ strFromInt e.fid ++ ");\n})"
+  else if e.k == rTuple then emitTuple e
+  else if e.k == rBinOp then emitBinOp e
+  else if e.k == rUnOp then
+    let operand = emitExpr e.operand in
+    let t = freshTmp () in
+    "({\nVal " ++ t ++ " = " ++ operand ++ ";\nrt_neg(" ++ t ++ ");\n})"
+  else if e.k == rArg then "args[" ++ strFromInt e.idx ++ "]"
+  else fail ("internal: unknown resolved expression " ++ strFromInt e.k)
+
+emitInterp parts =
+  let names = arrayNew () in
+  let decls = arrayNew () in
+  let _ = emitInterpParts parts 0 (arrayLength parts) names decls in
+  if arrayLength names == 0 then
+    "rt_str_new(\"\", 0)"
+  else
+    "({\n" ++ cat decls ++ "rt_str_concat_many(" ++ strFromInt (arrayLength names) ++ ", (Val[]){" ++ joinComma names ++ "});\n})"
+
+emitInterpParts parts i n names decls =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let t = freshTmp () in
+    let expr =
+      if p.pk == 0 then "rt_str_new(" ++ cStrLit p.pv ++ ", " ++ strFromInt (cStrLen p.pv) ++ ")"
+      else "rt_str_of_val(" ++ emitExpr p.pv ++ ")"
+    in
+    let _ = arrayPush names t in
+    let _ = arrayPush decls ("Val " ++ t ++ " = " ++ expr ++ ";\n") in
+    emitInterpParts parts (i + 1) n names decls
+
+emitApp e =
+  let fn = e.fn in
+  let args = e.args in
+  if fn.k == rBuiltin then emitBuiltinCall fn.info args
+  else if fn.k == rConRef && arrayLength args == fn.ctor.ciArity then emitCallCtor fn.ctor args
+  else if fn.k == rTopFn && arrayLength args == fn.fn.fiArity then emitCallTopFn fn.fn args
+  else emitGenericCall fn args
+
+emitCase e =
+  if arrayLength e.alts == 1 && (arrayGet e.alts 0).rpat.k == pWild then
+    let scrut = emitExpr e.scrut in
+    let t = freshTmp () in
+    let body = emitExpr ((arrayGet e.alts 0).rbody) in
+    "({\nVal " ++ t ++ " = " ++ scrut ++ ";\n" ++ body ++ ";\n})"
+  else
+    let patsList = arrayNew () in
+    let bodies = arrayNew () in
+    let _ = emitCaseSplit e.alts 0 (arrayLength e.alts) patsList bodies in
+    emitMatch (arrayOf e.scrut) patsList bodies
+
+emitCaseSplit alts i n patsList bodies =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let _ = arrayPush patsList (arrayOf a.rpat) in
+    let _ = arrayPush bodies a.rbody in
+    emitCaseSplit alts (i + 1) n patsList bodies
+
+emitLam e =
+  let job = arrayGet (cgJobs ()) e.lid in
+  let free = job.ljFree in
+  let caps = arrayNew () in
+  let _ = emitLamCaps free 0 (arrayLength free) caps in
+  let envArg = if arrayLength caps == 0 then "NULL" else "(Val[]){" ++ joinComma caps ++ "}" in
+  "({\nrt_closure(" ++ job.ljCName ++ ", " ++ strFromInt (arrayLength e.paramIds) ++ ", " ++ strFromInt (arrayLength caps) ++ ", " ++ envArg ++ ");\n})"
+
+emitLamCaps free i n caps =
+  if i >= n then 0
+  else
+    let _ = arrayPush caps ("v_" ++ strFromInt (arrayGet free i)) in
+    emitLamCaps free (i + 1) n caps
+
+emitRecord e =
+  let fields = e.fields in
+  if arrayLength fields == 0 then
+    "rt_alloc_rec(0, NULL, NULL)"
+  else
+    let vals = arrayNew () in
+    let exprs = arrayNew () in
+    let _ = emitRecordParts fields 0 (arrayLength fields) vals exprs in
+    let et = emitArgsTemps exprs in
+    "({\n" ++ et.decls ++ "rt_alloc_rec(" ++ strFromInt (arrayLength fields) ++ ", (const uint32_t[]){" ++ joinComma vals ++ "}, (const Val[]){" ++ joinComma et.names ++ "});\n})"
+
+emitRecordParts fields i n vals exprs =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = arrayPush vals (strFromInt f.fid) in
+    let _ = arrayPush exprs f.val in
+    emitRecordParts fields (i + 1) n vals exprs
+
+emitRecordUpdate e =
+  let base = emitExpr e.base in
+  let baseT = freshTmp () in
+  let fields = e.fields in
+  if arrayLength fields == 0 then
+    "({\nVal " ++ baseT ++ " = " ++ base ++ ";\n" ++ baseT ++ ";\n})"
+  else
+    let decls = arrayNew () in
+    let _ = arrayPush decls ("Val " ++ baseT ++ " = " ++ base ++ ";\n") in
+    let cur = emitRecordUpdateFields fields 0 (arrayLength fields) baseT decls in
+    "({\n" ++ cat decls ++ cur ++ ";\n})"
+
+emitRecordUpdateFields fields i n cur decls =
+  if i >= n then cur
+  else
+    let f = arrayGet fields i in
+    let vt = freshTmp () in
+    let nt = freshTmp () in
+    let _ = arrayPush decls ("Val " ++ vt ++ " = " ++ emitExpr f.val ++ ";\n") in
+    let _ = arrayPush decls ("Val " ++ nt ++ " = rt_rec_set(" ++ cur ++ ", " ++ strFromInt f.fid ++ ", " ++ vt ++ ");\n") in
+    emitRecordUpdateFields fields (i + 1) n nt decls
+
+emitTuple e =
+  let et = emitArgsTemps e.items in
+  "({\n" ++ et.decls ++ "rt_tuple_make(" ++ strFromInt (arrayLength e.items) ++ ", (Val[]){" ++ joinComma et.names ++ "});\n})"
+
+emitBinOp e =
+  let op = e.op in
+  if op == "&&" then
+    let l = emitExpr e.lhs in
+    let r = emitExpr e.rhs in
+    "({\nVal vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? (" ++ r ++ ") : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n})"
+  else if op == "||" then
+    let l = emitExpr e.lhs in
+    let r = emitExpr e.rhs in
+    "({\nVal vn_l = " ++ l ++ ";\nrt_is_ctor(vn_l, " ++ strFromInt (metaTrueId ()) ++ ") ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : (" ++ r ++ ");\n})"
+  else
+    let lt = freshTmp () in
+    let rt = freshTmp () in
+    let l = emitExpr e.lhs in
+    let r = emitExpr e.rhs in
+    let prefix = "({\nVal " ++ lt ++ " = " ++ l ++ ";\nVal " ++ rt ++ " = " ++ r ++ ";\n" in
+    let call =
+      if op == "==" then "vn_bool(rt_eq(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == "!=" then "vn_bool(rt_ne(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == "<" then "vn_bool(rt_lt(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == "<=" then "vn_bool(rt_le(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == ">" then "vn_bool(rt_gt(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == ">=" then "vn_bool(rt_ge(" ++ lt ++ ", " ++ rt ++ "))"
+      else if op == "+" then "rt_add(" ++ lt ++ ", " ++ rt ++ ")"
+      else if op == "-" then "rt_sub(" ++ lt ++ ", " ++ rt ++ ")"
+      else if op == "*" then "rt_mul(" ++ lt ++ ", " ++ rt ++ ")"
+      else if op == "/" then "rt_div(" ++ lt ++ ", " ++ rt ++ ")"
+      else if op == "%" then "rt_mod(" ++ lt ++ ", " ++ rt ++ ")"
+      else if op == "++" then "rt_str_concat(" ++ lt ++ ", " ++ rt ++ ")"
+      else fail ("internal: operator " ++ op)
+    in
+    prefix ++ call ++ ";\n})"
+
+-- ---------------- top-level C generation ----------------
+
+generateProgramC () =
+  let _ = collectLambdas () in
+  let out = arrayNew () in
+  let _ = arrayPush out "#include \"vn_rt.h\"\n#include <stdint.h>\n#include <stddef.h>\n\n" in
+  let _ = emitCtorGlobals out in
+  let _ = arrayPush out ("static Val vn_bool(int b) {\n  return b ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n}\n\n") in
+  let _ = emitPrototypes out in
+  let _ = arrayPush out "\n" in
+  let _ = emitCtorFns out in
+  let _ = emitFuncs out in
+  let _ = emitVals out in
+  let _ = emitLambdas out in
+  let _ = emitInit out in
+  let _ = emitCMain out in
+  cat out
+
+emitCtorGlobals out =
+  let _ = emitCtorGlobalsGo out 0 (arrayLength gCtors) in
+  0
+
+emitCtorGlobalsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("static Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorGlobalsGo out (i + 1) n
+
+emitPrototypes out =
+  let _ = emitFuncProtos out 0 (arrayLength gFuncs) in
+  let _ = emitValProtos out 0 (arrayLength gVals) in
+  let _ = emitCtorProtos out 0 (arrayLength gCtors) in
+  emitLamProtos out 0 (arrayGet gCounters 4)
+
+emitFuncProtos out i n =
+  if i >= n then 0
+  else
+    let fi = arrayGet gFuncs i in
+    let _ = arrayPush out ("static Val " ++ fi.fiCName ++ "(Val *env, Val *args);\n") in
+    emitFuncProtos out (i + 1) n
+
+emitValProtos out i n =
+  if i >= n then 0
+  else
+    let vi = arrayGet gVals i in
+    let _ = arrayPush out ("static Val " ++ vi.viCName ++ "(void);\n") in
+    emitValProtos out (i + 1) n
+
+emitCtorProtos out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity > 0 then
+      arrayPush out ("static Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args);\n")
+    else 0 in
+    emitCtorProtos out (i + 1) n
+
+emitLamProtos out i n =
+  if i >= n then 0
+  else
+    let job = arrayGet (cgJobs ()) i in
+    let _ = arrayPush out ("static Val " ++ job.ljCName ++ "(Val *env, Val *args);\n") in
+    emitLamProtos out (i + 1) n
+
+emitCtorFns out =
+  let _ = emitCtorFnsGo out 0 (arrayLength gCtors) in
+  0
+
+emitCtorFnsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity > 0 then
+      let pieces = arrayNew () in
+      let _ = arrayPush pieces ("static Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args) {\n") in
+      let _ = arrayPush pieces "  (void)env;\n" in
+      let _ = arrayPush pieces ("  return rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", args);\n") in
+      let _ = arrayPush pieces "}\n" in
+      arrayPush out (cat pieces)
+    else 0 in
+    emitCtorFnsGo out (i + 1) n
+
+emitFuncs out =
+  let _ = emitFuncsGo out 0 (arrayLength gFuncs) in
+  0
+
+emitFuncsGo out i n =
+  if i >= n then 0
+  else
+    let fi = arrayGet gFuncs i in
+    let clauses = fi.fiClauses in
+    let patsList = arrayNew () in
+    let bodies = arrayNew () in
+    let scruts = arrayNew () in
+    let _ = emitFuncParts clauses 0 (arrayLength clauses) patsList bodies in
+    let _ = emitScrutArgs fi.fiArity 0 scruts in
+    let matchC = emitMatch scruts patsList bodies in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces ("static Val " ++ fi.fiCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces "  (void)env;\n" in
+    let _ = arrayPush pieces ("  return " ++ matchC ++ ";\n") in
+    let _ = arrayPush pieces "}\n" in
+    let _ = arrayPush out (cat pieces) in
+    emitFuncsGo out (i + 1) n
+
+emitFuncParts clauses i n patsList bodies =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let _ = arrayPush patsList cl.rcPats in
+    let _ = arrayPush bodies cl.rcBody in
+    emitFuncParts clauses (i + 1) n patsList bodies
+
+emitScrutArgs arity i out =
+  if i >= arity then 0
+  else
+    let _ = arrayPush out { k = rArg, idx = i } in
+    emitScrutArgs arity (i + 1) out
+
+emitVals out =
+  let _ = emitValsGo out 0 (arrayLength gVals) in
+  0
+
+emitValsGo out i n =
+  if i >= n then 0
+  else
+    let vi = arrayGet gVals i in
+    let expr = emitExpr (arrayGet vi.viExprBox 0) in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces ("static Val " ++ vi.viCName ++ "(void) {\n") in
+    let _ = arrayPush pieces "  static Val cell = 0;\n" in
+    let _ = arrayPush pieces "  if (cell == 0) {\n" in
+    let _ = arrayPush pieces ("    cell = " ++ expr ++ ";\n") in
+    let _ = arrayPush pieces "  }\n  return cell;\n}\n" in
+    let _ = arrayPush out (cat pieces) in
+    emitValsGo out (i + 1) n
+
+emitLambdas out =
+  let _ = emitLambdasGo out 0 (arrayGet gCounters 4) in
+  0
+
+emitLambdasGo out i n =
+  if i >= n then 0
+  else
+    let job = arrayGet (cgJobs ()) i in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces ("static Val " ++ job.ljCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces "  (void)env; (void)args;\n" in
+    let _ = emitLamEnvInit pieces job.ljFree 0 (arrayLength job.ljFree) in
+    let _ = emitLamArgInit pieces job.ljParams 0 (arrayLength job.ljParams) in
+    let body = emitExpr job.ljBody in
+    let _ = arrayPush pieces ("  return " ++ body ++ ";\n") in
+    let _ = arrayPush pieces "}\n" in
+    let _ = arrayPush out (cat pieces) in
+    emitLambdasGo out (i + 1) n
+
+emitLamEnvInit pieces free i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush pieces ("  Val v_" ++ strFromInt (arrayGet free i) ++ " = env[" ++ strFromInt i ++ "];\n") in
+    emitLamEnvInit pieces free (i + 1) n
+
+emitLamArgInit pieces params i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush pieces ("  Val v_" ++ strFromInt (arrayGet params i) ++ " = args[" ++ strFromInt i ++ "];\n") in
+    emitLamArgInit pieces params (i + 1) n
+
+emitInit out =
+  let pieces = arrayNew () in
+  let _ = arrayPush pieces "\nstatic void vn_init(void) {\n" in
+  let _ = emitInitCtors pieces 0 (arrayLength gCtors) in
+  let _ = arrayPush pieces "}\n\n" in
+  arrayPush out (cat pieces)
+
+emitInitCtors pieces i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity == 0 then
+      arrayPush pieces ("  g_ctor_" ++ strFromInt ci.ciId ++ " = rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", 0, NULL);\n")
+    else 0 in
+    emitInitCtors pieces (i + 1) n
+
+emitCMain out =
+  let pieces = arrayNew () in
+  let _ = arrayPush pieces "int main(int argc, char **argv) {\n" in
+  let _ = arrayPush pieces "  rt_set_args(argc, argv);\n" in
+  let _ = arrayPush pieces "  vn_init();\n" in
+  let kind = metaMainKind () in
+  let _ =
+    if kind == 1 then
+      let fi = metaMainEntity () in
+      if fi.fiArity == 1 then
+        let _ = arrayPush pieces ("  Val vn_marg = g_ctor_" ++ strFromInt (metaUnitId ()) ++ ";\n") in
+        arrayPush pieces ("  " ++ fi.fiCName ++ "(NULL, &vn_marg);\n")
+      else if fi.fiArity == 0 then
+        arrayPush pieces ("  " ++ fi.fiCName ++ "(NULL, NULL);\n")
+      else fail "main function arity must be 0 or 1"
+    else
+      let vi = metaMainEntity () in
+      arrayPush pieces ("  " ++ vi.viCName ++ "();\n")
+  in
+  let _ = arrayPush pieces "  return 0;\n}\n" in
+  arrayPush out (cat pieces)
+
+-- ---------------------------------------------------------------
+-- CLI
+-- ---------------------------------------------------------------
+
+compileToC entry root prelude =
+  let _ = loadProject root prelude entry in
+  let _ = resolveProject () in
+  let c = generateProgramC () in
+  c
+
+optGet opts key def = if mapHas opts key then mapGet opts key 0 else def
+
+parseCliArgs i n opts entryBox =
+  if i >= n then 0
+  else
+    let arg = argAt i in
+    if arg == "-o" || arg == "--out" then
+      let _ = mapSet opts "out" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--emit-c" then
+      let _ = mapSet opts "emitC" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--root" then
+      let _ = mapSet opts "root" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--prelude" then
+      let _ = mapSet opts "prelude" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--runtime" then
+      let _ = mapSet opts "runtime" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if arg == "--cc" then
+      let _ = mapSet opts "cc" (argAt (i + 1)) in
+      parseCliArgs (i + 2) n opts entryBox
+    else if stringStartsWith arg "--" == 1 then
+      fail ("unknown option: " ++ arg)
+    else
+      let _ = arraySet entryBox 0 arg in
+      parseCliArgs (i + 1) n opts entryBox
+
+doBuild opts entry =
+  let outPath = optGet opts "out" "a.out" in
+  let root = optGet opts "root" "." in
+  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let runtime = optGet opts "runtime" "stage0/runtime" in
+  let cc = optGet opts "cc" "cc" in
+  let cSource = compileToC entry root prelude in
+  let emitC = optGet opts "emitC" "" in
+  let _ = if emitC != "" then writeFile emitC cSource else 0 in
+  let genC = outPath ++ ".gen.c" in
+  let _ = writeFile genC cSource in
+  let cmd = cc ++ " -O2 -std=gnu11 -w -I " ++ runtime ++ " " ++ genC ++ " " ++ runtime ++ "/vn_rt.c -o " ++ outPath in
+  let rc = system cmd in
+  if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
+  else 0
+
+doEmitC opts entry =
+  let root = optGet opts "root" "." in
+  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let cSource = compileToC entry root prelude in
+  let outPath = optGet opts "emitC" (optGet opts "out" "") in
+  if outPath == "" then
+    let _ = print cSource in
+    0
+  else
+    writeFile outPath cSource
+
+main () =
+  let n = argCount () in
+  let _ = if n < 1 then fail "usage: vunac build <entry> -o <out> [--emit-c path] [--root dir]" else 0 in
+  let cmd = argAt 0 in
+  let opts = mapNew () in
+  let entryBox = arrayNew () in
+  let _ = arrayPush entryBox "" in
+  let _ = parseCliArgs 1 n opts entryBox in
+  let entry = arrayGet entryBox 0 in
+  let _ = if entry == "" then fail "missing entry file" else 0 in
+  if cmd == "build" then doBuild opts entry
+  else if cmd == "emit-c" then doEmitC opts entry
+  else fail ("unknown command: " ++ cmd)
+
