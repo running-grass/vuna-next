@@ -49,6 +49,8 @@ enum {
     K_ARR = 6,
     K_MAP = 7,
     K_CONT = 8,
+    K_CHAR = 9,
+    K_FLOAT = 10,
 };
 
 typedef struct {
@@ -60,6 +62,11 @@ typedef struct {
 } Obj;
 
 typedef struct ArrObj ArrObj;
+
+typedef struct {
+    Obj h;
+    double val;
+} FloatObj;
 
 static Obj *as_obj(Val v, const char *what) {
     if (v == 0 || (v & 1)) rt_panic(what);
@@ -81,6 +88,84 @@ int rt_is_int(Val v) {
 int64_t rt_as_int(Val v) {
     if (!rt_is_int(v)) rt_panic("expected Int");
     return ((int64_t)v) >> 1;
+}
+
+Val rt_char_new(int32_t code) {
+    Obj *o = (Obj *)xcalloc(1, sizeof(Obj));
+    o->kind = K_CHAR;
+    o->tag = 0;
+    o->len = (uint32_t)code;
+    o->rc = 1;
+    return (Val)o;
+}
+
+int rt_is_char(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_CHAR;
+}
+
+int64_t rt_char_code(Val c) {
+    if (!rt_is_char(c)) rt_panic("expected Char");
+    return (int64_t)((Obj *)c)->len;
+}
+
+Val rt_char_to_int(Val c) {
+    return rt_int(rt_char_code(c));
+}
+
+Val rt_int_to_char(Val i) {
+    int64_t code = rt_as_int(i);
+    if (code < 0 || code > 0x10FFFF) rt_panic("intToChar out of range");
+    return rt_char_new((int32_t)code);
+}
+
+Val rt_char_to_string(Val c) {
+    uint32_t code = (uint32_t)rt_char_code(c);
+    if (code < 0x80) {
+        char b = (char)code;
+        return rt_str_new(&b, 1);
+    }
+    if (code < 0x800) {
+        char b[2] = { (char)(0xC0 | (code >> 6)), (char)(0x80 | (code & 0x3F)) };
+        return rt_str_new(b, 2);
+    }
+    if (code < 0x10000) {
+        char b[3] = { (char)(0xE0 | (code >> 12)), (char)(0x80 | ((code >> 6) & 0x3F)), (char)(0x80 | (code & 0x3F)) };
+        return rt_str_new(b, 3);
+    }
+    char b[4] = { (char)(0xF0 | (code >> 18)), (char)(0x80 | ((code >> 12) & 0x3F)), (char)(0x80 | ((code >> 6) & 0x3F)), (char)(0x80 | (code & 0x3F)) };
+    return rt_str_new(b, 4);
+}
+
+Val rt_float_new(double d) {
+    FloatObj *o = (FloatObj *)xcalloc(1, sizeof(FloatObj));
+    o->h.kind = K_FLOAT;
+    o->h.tag = 0;
+    o->h.rc = 1;
+    o->val = d;
+    return (Val)o;
+}
+
+int rt_is_float(Val v) {
+    return v != 0 && !(v & 1) && ((Obj *)v)->kind == K_FLOAT;
+}
+
+double rt_float_as_double(Val v) {
+    if (!rt_is_float(v)) rt_panic("expected Float");
+    return ((FloatObj *)v)->val;
+}
+
+Val rt_int_to_float(Val i) {
+    return rt_float_new((double)rt_as_int(i));
+}
+
+Val rt_float_to_int(Val f) {
+    return rt_int((int64_t)rt_float_as_double(f));
+}
+
+Val rt_str_from_float(Val f) {
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.15g", rt_float_as_double(f));
+    return rt_str_new(buf, (size_t)n);
 }
 
 /* ------------------------------------------------------------------ */
@@ -430,6 +515,10 @@ int rt_eq(Val a, Val b) {
         }
         return 1;
     }
+    case K_CHAR:
+        return oa->len == ob->len;
+    case K_FLOAT:
+        return ((FloatObj *)a)->val == ((FloatObj *)b)->val;
     default:
         return 0;
     }
@@ -450,7 +539,15 @@ static int rt_compare(Val a, Val b) {
         if (c != 0) return c < 0 ? -1 : 1;
         return x->h.len < y->h.len ? -1 : (x->h.len > y->h.len ? 1 : 0);
     }
-    rt_panic("ordering comparison expects two Ints or two Strings");
+    if (rt_is_float(a) && rt_is_float(b)) {
+        double x = rt_float_as_double(a), y = rt_float_as_double(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    if (rt_is_char(a) && rt_is_char(b)) {
+        int64_t x = rt_char_code(a), y = rt_char_code(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
+    }
+    rt_panic("ordering comparison expects matching Int/String/Float/Char values");
     return 0;
 }
 
@@ -463,11 +560,28 @@ int rt_ge(Val a, Val b) { return rt_compare(a, b) >= 0; }
 /* Arithmetic                                                         */
 /* ------------------------------------------------------------------ */
 
-Val rt_add(Val a, Val b) { return rt_int(rt_as_int(a) + rt_as_int(b)); }
-Val rt_sub(Val a, Val b) { return rt_int(rt_as_int(a) - rt_as_int(b)); }
-Val rt_mul(Val a, Val b) { return rt_int(rt_as_int(a) * rt_as_int(b)); }
+static double rt_num_double(Val v) {
+    if (rt_is_float(v)) return rt_float_as_double(v);
+    if (rt_is_int(v)) return (double)rt_as_int(v);
+    rt_panic("expected numeric value");
+    return 0.0;
+}
+
+Val rt_add(Val a, Val b) {
+    if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) + rt_num_double(b));
+    return rt_int(rt_as_int(a) + rt_as_int(b));
+}
+Val rt_sub(Val a, Val b) {
+    if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) - rt_num_double(b));
+    return rt_int(rt_as_int(a) - rt_as_int(b));
+}
+Val rt_mul(Val a, Val b) {
+    if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) * rt_num_double(b));
+    return rt_int(rt_as_int(a) * rt_as_int(b));
+}
 
 Val rt_div(Val a, Val b) {
+    if (rt_is_float(a) || rt_is_float(b)) return rt_float_new(rt_num_double(a) / rt_num_double(b));
     int64_t y = rt_as_int(b);
     if (y == 0) rt_panic("division by zero");
     return rt_int(rt_as_int(a) / y);
@@ -479,7 +593,10 @@ Val rt_mod(Val a, Val b) {
     return rt_int(rt_as_int(a) % y);
 }
 
-Val rt_neg(Val a) { return rt_int(-rt_as_int(a)); }
+Val rt_neg(Val a) {
+    if (rt_is_float(a)) return rt_float_new(-rt_float_as_double(a));
+    return rt_int(-rt_as_int(a));
+}
 
 /* ------------------------------------------------------------------ */
 /* String builtins                                                    */
@@ -530,10 +647,21 @@ Val rt_str_from_code(Val c) {
     return rt_str_new(&ch, 1);
 }
 
+Val rt_str_to_float(Val s) {
+    StrObj *x = as_str(s);
+    char *end = NULL;
+    double v = strtod(x->data, &end);
+    if (end == x->data || *end != '\0') rt_panic("strToFloat: invalid float");
+    return rt_float_new(v);
+}
+
+
 Val rt_str_of_val(Val v) {
     if (rt_is_str(v)) return rt_retain(v);
     if (rt_is_int(v)) return rt_str_from_int(v);
-    rt_panic("string interpolation supports only String and Int");
+    if (rt_is_char(v)) return rt_char_to_string(v);
+    if (rt_is_float(v)) return rt_str_from_float(v);
+    rt_panic("string interpolation supports only String, Int, Float and Char");
     return 0;
 }
 
@@ -590,7 +718,7 @@ static void sb_puts(ShowBuf *b, const char *s) {
 static void sb_show_val(ShowBuf *b, Val v, int nested);
 
 static int show_is_atom(Val v) {
-    if (rt_is_int(v) || rt_is_str(v)) return 1;
+    if (rt_is_int(v) || rt_is_str(v) || rt_is_char(v) || rt_is_float(v)) return 1;
     if (rt_is_adt(v)) return ((Obj *)v)->len == 0;
     return 0;
 }
@@ -621,6 +749,27 @@ static void sb_show_val(ShowBuf *b, Val v, int nested) {
     }
     if (rt_is_str(v)) {
         sb_show_quoted(b, (StrObj *)v);
+        return;
+    }
+    if (rt_is_char(v)) {
+        int64_t code = rt_char_code(v);
+        if (code == '\n') sb_puts(b, "'\\n'");
+        else if (code == '\t') sb_puts(b, "'\\t'");
+        else if (code == '\r') sb_puts(b, "'\\r'");
+        else if (code == '\\') sb_puts(b, "'\\\\'");
+        else if (code == '\'') sb_puts(b, "'\\''");
+        else {
+            sb_puts(b, "'");
+            char c = (char)code;
+            sb_putn(b, &c, 1);
+            sb_puts(b, "'");
+        }
+        return;
+    }
+    if (rt_is_float(v)) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "%.15g", rt_float_as_double(v));
+        sb_putn(b, buf, (size_t)n);
         return;
     }
     if (v == 0 || (v & 1)) {
@@ -1258,6 +1407,10 @@ void rt_release(Val v) {
         break;
     }
     case K_STR:
+        free(o);
+        break;
+    case K_CHAR:
+    case K_FLOAT:
         free(o);
         break;
     case K_CLOSURE: {

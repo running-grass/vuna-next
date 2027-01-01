@@ -11,6 +11,8 @@ data TokenKind where
   TkIndent : TokenKind
   TkDedent : TokenKind
   TkEof : TokenKind
+  TkCharLit : TokenKind
+  TkFloatLit : TokenKind
 
 record Token where
   tk : TokenKind
@@ -42,6 +44,8 @@ data ExprKind where
   EAnnot : ExprKind
   EImpossible : ExprKind
   EHandler : ExprKind
+  EChar : ExprKind
+  EFloat : ExprKind
 
 -- Surface type kinds
 data SurfaceTypeKind where
@@ -94,6 +98,8 @@ data PatternKind where
   PAs : PatternKind
   PUnit : PatternKind
   PNamedCtor : PatternKind
+  PChar : PatternKind
+  PFloat : PatternKind
 
 -- Declaration kinds
 data DeclKind where
@@ -150,6 +156,8 @@ data ResolvedKind where
   RMethod : ResolvedKind
   RAnnot : ResolvedKind
   RImpossible : ResolvedKind
+  RChar : ResolvedKind
+  RFloat : ResolvedKind
 
 -- ---------------------------------------------------------------
 -- Small helpers
@@ -403,6 +411,8 @@ isContentTokenKind kind =
   if kind == TkIdent then 1
   else if kind == TkIntLit then 1
   else if kind == TkStringLit then 1
+  else if kind == TkCharLit then 1
+  else if kind == TkFloatLit then 1
   else if kind == TkSym then 1
   else 0
 
@@ -520,11 +530,26 @@ lscanIdentLoop () =
 isIdentStart ch = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
 isIdentChar ch = isIdentStart ch || (ch >= 48 && ch <= 57) || ch == 39
 
-lscanIntLit line col =
-  let start = lget 1 in
-  let _ = lscanIntLoop () in
-  let text = strSubstring start (lget 1 - start) (lget 0) in
-  lemit TkIntLit (parseIntLiteral text) line col
+stripUnderscores text =
+  let out = arrayNew () in
+  let _ = stripUnderscoresGo text 0 (strLength text) out in
+  cat out
+
+stripUnderscoresGo text i n out =
+  if i >= n then 0
+  else
+    let ch = strAt text i in
+    let _ = if ch == 95 then 0 else arrayPush out (strFromCode ch) in
+    stripUnderscoresGo text (i + 1) n out
+
+isDigitCh ch = ch >= 48 && ch <= 57
+
+lscanDigitsUnder () =
+  let ch = lpeek 0 in
+  if isDigitCh ch || ch == 95 then
+    let _ = ladvanceOne () in
+    lscanDigitsUnder ()
+  else 0
 
 lscanIntLoop () =
   let ch = lpeek 0 in
@@ -532,6 +557,43 @@ lscanIntLoop () =
     let _ = ladvanceOne () in
     lscanIntLoop ()
   else 0
+
+lscanExponent () =
+  let ch = lpeek 0 in
+  if ch == 101 || ch == 69 then
+    let _ = ladvanceOne () in
+    let _ = if lpeek 0 == 43 || lpeek 0 == 45 then ladvanceOne () else 0 in
+    let before = lget 1 in
+    let _ = lscanDigitsUnder () in
+    if lget 1 == before then fail "invalid float literal exponent" else 0
+  else 0
+
+lscanIntLit line col =
+  let start = lget 1 in
+  let c0 = lpeek 0 in
+  let c1 = lpeek 1 in
+  if c0 == 48 && (c1 == 120 || c1 == 88 || c1 == 98 || c1 == 66 || c1 == 111 || c1 == 79) then
+    let _ = lscanIntLoop () in
+    let text = strSubstring start (lget 1 - start) (lget 0) in
+    lemit TkIntLit (parseIntLiteral text) line col
+  else
+    let _ = lscanDigitsUnder () in
+    let isFloat =
+      if lpeek 0 == 46 && lpeek 1 >= 48 && lpeek 1 <= 57 then
+        let _ = ladvanceOne () in
+        let _ = lscanDigitsUnder () in
+        let _ = lscanExponent () in
+        1
+      else if lpeek 0 == 101 || lpeek 0 == 69 then
+        let _ = lscanExponent () in
+        1
+      else 0
+    in
+    let text = strSubstring start (lget 1 - start) (lget 0) in
+    if isFloat == 1 then
+      lemit TkFloatLit (stripUnderscores text) line col
+    else
+      lemit TkIntLit (parseIntLiteral text) line col
 
 hexDigitVal ch =
   if ch >= 48 && ch <= 57 then ch - 48
@@ -559,6 +621,20 @@ parseIntLiteral text =
     else digitsVal 10 text 0 n 0
   else digitsVal 10 text 0 n 0
 
+lscanHexCode count acc =
+  if count <= 0 then acc
+  else
+    let ch = lpeek 0 in
+    let d = hexDigitVal ch in
+    let _ = if d < 0 then fail "invalid hex escape" else 0 in
+    let _ = ladvanceOne () in
+    lscanHexCode (count - 1) (acc * 16 + d)
+
+utf8FromCode code =
+  if code < 128 then strFromCode code
+  else if code < 2048 then strFromCode (192 + code / 64) ++ strFromCode (128 + code % 64)
+  else strFromCode (224 + code / 4096) ++ strFromCode (128 + (code / 64) % 64) ++ strFromCode (128 + code % 64)
+
 escapeChar esc =
   if esc == 110 then "\n"
   else if esc == 116 then "\t"
@@ -569,8 +645,64 @@ escapeChar esc =
   else if esc == 97 then strFromCode 7
   else if esc == 92 then "\\"
   else if esc == 34 then "\""
+  else if esc == 39 then "'"
   else if esc == 48 then strFromCode 0
   else fail ("unsupported escape \\" ++ strFromCode esc)
+
+lscanStringEscapePiece () =
+  let esc = lpeek 0 in
+  if esc == -1 then fail "unterminated escape"
+  else if esc == 120 then
+    let _ = ladvanceOne () in
+    let code = lscanHexCode 2 0 in
+    strFromCode code
+  else if esc == 117 then
+    let _ = ladvanceOne () in
+    let code = lscanHexCode 4 0 in
+    utf8FromCode code
+  else
+    let _ = ladvanceOne () in
+    escapeChar esc
+
+escapeCharCode esc =
+  if esc == 110 then 10
+  else if esc == 116 then 9
+  else if esc == 114 then 13
+  else if esc == 98 then 8
+  else if esc == 102 then 12
+  else if esc == 118 then 11
+  else if esc == 97 then 7
+  else if esc == 92 then 92
+  else if esc == 34 then 34
+  else if esc == 39 then 39
+  else if esc == 48 then 0
+  else fail ("unsupported escape \\" ++ strFromCode esc)
+
+lscanCharLit line col =
+  let _ = ladvanceOne () in
+  let ch = lpeek 0 in
+  let _ = if ch == -1 || ch == 10 || ch == 39 then fail "invalid character literal" else 0 in
+  let code =
+    if ch == 92 then
+      let _ = ladvanceOne () in
+      let esc = lpeek 0 in
+      let _ = if esc == -1 then fail "unterminated character escape" else 0 in
+      if esc == 120 then
+        let _ = ladvanceOne () in
+        lscanHexCode 2 0
+      else if esc == 117 then
+        let _ = ladvanceOne () in
+        lscanHexCode 4 0
+      else
+        let _ = ladvanceOne () in
+        escapeCharCode esc
+    else
+      let _ = ladvanceOne () in
+      ch
+  in
+  let _ = if lpeek 0 != 39 then fail "unterminated character literal" else 0 in
+  let _ = ladvanceOne () in
+  lemit TkCharLit code line col
 
 lscanString line col =
   let _ = ladvanceOne () in
@@ -601,10 +733,7 @@ lscanTripleStringLoop line col parts litParts =
     lemit TkStringLit parts line col
   else if ch == 92 then
     let _ = ladvanceOne () in
-    let esc = lpeek 0 in
-    let _ = if esc == -1 then fail "unterminated escape" else 0 in
-    let _ = ladvanceOne () in
-    let _ = arrayPush litParts (escapeChar esc) in
+    let _ = arrayPush litParts (lscanStringEscapePiece ()) in
     lscanTripleStringLoop line col parts litParts
   else if ch == 36 && lpeek 1 == 123 then
     let _ = ladvanceOne () in
@@ -635,10 +764,7 @@ lscanStringLoop line col parts litParts =
     lemit TkStringLit parts line col
   else if ch == 92 then
     let _ = ladvanceOne () in
-    let esc = lpeek 0 in
-    let _ = if esc == -1 then fail "unterminated escape" else 0 in
-    let _ = ladvanceOne () in
-    let _ = arrayPush litParts (escapeChar esc) in
+    let _ = arrayPush litParts (lscanStringEscapePiece ()) in
     lscanStringLoop line col parts litParts
   else if ch == 36 && lpeek 1 == 123 then
     let _ = ladvanceOne () in
@@ -763,6 +889,7 @@ lscanToken () =
   let ch = lpeek 0 in
   if isIdentStart ch then lscanIdent line col
   else if ch >= 48 && ch <= 57 then lscanIntLit line col
+  else if ch == 39 then lscanCharLit line col
   else if ch == 34 && lpeek 1 == 34 && lpeek 2 == 34 then lscanTripleString line col
   else if ch == 34 then lscanString line col
   else lscanSymbol line col
@@ -936,7 +1063,7 @@ pExprStart () =
 
 patAtomStart () =
   let t = pcur () in
-  if t.tk == TkIntLit || t.tk == TkStringLit then 1
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
   else if t.tk == TkIdent then
     if isStopKeyword t.tv then 0 else 1
   else if t.tk == TkSym then
@@ -1034,6 +1161,12 @@ parsePatAtom () =
   if t.tk == TkIntLit then
     let _ = padvance () in
     { k = PInt, v = t.tv }
+  else if t.tk == TkCharLit then
+    let _ = padvance () in
+    { k = PChar, v = t.tv }
+  else if t.tk == TkFloatLit then
+    let _ = padvance () in
+    { k = PFloat, v = t.tv }
   else if t.tk == TkStringLit then
     let _ = padvance () in
     { k = PString, v = joinLiteralParts t.tv }
@@ -1190,7 +1323,7 @@ pUnary () =
 
 argStart () =
   let t = pcur () in
-  if t.tk == TkIntLit || t.tk == TkStringLit then 1
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
   else if t.tk == TkIdent then
     if isReservedWord t.tv then 0 else 1
   else if t.tk == TkSym then
@@ -1228,6 +1361,12 @@ pPrimary () =
   if t.tk == TkIntLit then
     let _ = padvance () in
     { k = EInt, v = t.tv }
+  else if t.tk == TkCharLit then
+    let _ = padvance () in
+    { k = EChar, v = t.tv }
+  else if t.tk == TkFloatLit then
+    let _ = padvance () in
+    { k = EFloat, v = t.tv }
   else if t.tk == TkStringLit then
     let _ = padvance () in
     makeStringExpr t
@@ -2713,6 +2852,13 @@ makeBuiltins () =
   let _ = addBuiltin m "strEq" 2 RbBool "rt_str_eq" in
   let _ = addBuiltin m "showValue" 1 RbStr "rt_show_val" in
   let _ = addBuiltin m "__vn_panic" 1 RbAny "rt_panic_val" in
+  let _ = addBuiltin m "charToInt" 1 RbInt "rt_char_to_int" in
+  let _ = addBuiltin m "intToChar" 1 RbAny "rt_int_to_char" in
+  let _ = addBuiltin m "charToString" 1 RbStr "rt_char_to_string" in
+  let _ = addBuiltin m "intToFloat" 1 RbAny "rt_int_to_float" in
+  let _ = addBuiltin m "floatToInt" 1 RbInt "rt_float_to_int" in
+  let _ = addBuiltin m "strFromFloat" 1 RbStr "rt_str_from_float" in
+  let _ = addBuiltin m "strToFloat" 1 RbAny "rt_str_to_float" in
   let _ = addBuiltin m "print" 1 RbUnit "rt_print" in
   let _ = addBuiltin m "println" 1 RbUnit "rt_println" in
   let _ = addBuiltin m "eprint" 1 RbUnit "rt_eprint" in
@@ -3123,6 +3269,8 @@ resolvePat pat scope seen =
     let _ = mapSet scope name vid in
     { k = PVar, id = vid, name = name }
   else if pat.k == PInt then { k = PInt, v = pat.v }
+  else if pat.k == PChar then { k = PChar, v = pat.v }
+  else if pat.k == PFloat then { k = PFloat, v = pat.v }
   else if pat.k == PString then { k = PString, v = pat.v }
   else if pat.k == PUnit then
     let ci = lookupUnitCtor () in
@@ -3286,6 +3434,8 @@ resolveRecordPatFields fields i n scope seen out =
 
 resolveExpr e scope =
   if e.k == EInt then { k = RInt, v = e.v }
+  else if e.k == EChar then { k = RChar, v = e.v }
+  else if e.k == EFloat then { k = RFloat, v = e.v }
   else if e.k == EString then resolveString e.parts scope
   else if e.k == EUnit then
     let ci = lookupUnitCtor () in
@@ -3787,6 +3937,8 @@ makePrimSlots () =
   let _ = arrayPush a 0 in
   let _ = arrayPush a 0 in
   let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
   a
 
 gTyNodes = makeTyStore ()
@@ -3897,7 +4049,7 @@ primCon idx label fallback =
   let cached = arrayGet gTyPrims idx in
   if cached != 0 then cached
   else
-    let name = if idx == 0 || idx == 1 || idx == 4 || idx == 5 then fallback else canonicalTypeName label fallback in
+    let name = if idx == 0 || idx == 1 || idx == 4 || idx == 5 || idx == 7 || idx == 8 then fallback else canonicalTypeName label fallback in
     let id = tyConId name (arrayNew ()) in
     let _ = arraySet gTyPrims idx id in
     id
@@ -3908,6 +4060,8 @@ primBool () = primCon 2 "Bool" "Prelude.Bool"
 primUnit () = primCon 3 "Unit" "Prelude.Unit"
 primArray () = primCon 4 "Array" "Array"
 primMap () = primCon 5 "Map" "Map"
+primFloat () = primCon 7 "Float" "Float"
+primChar () = primCon 8 "Char" "Char"
 
 tyResolve id =
   let n = arrayGet gTyNodes id in
@@ -4591,6 +4745,8 @@ isUniverseTypeAst ast =
 
 resolveTyName name varmap =
   if name == "Int" then primInt ()
+  else if name == "Float" then primFloat ()
+  else if name == "Char" then primChar ()
   else if name == "String" then primString ()
   else if name == "Bool" then
     if mapHas (rScopeT ()) "Bool" then applyTypeInfo (lookupTypeInfo "Bool") (arrayNew ())
@@ -4702,7 +4858,7 @@ resolveTyApp fn args varmap =
   if fn.k != StName then rFail "type application requires a named type constructor"
   else
     let name = fn.name in
-    if name == "Int" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
+    if name == "Int" || name == "Float" || name == "Char" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
       rFail ("type '" ++ name ++ "' does not take type arguments")
     else if hasTypeInfoName name == 1 then
       let tinfo = lookupTypeInfo name in
@@ -4904,6 +5060,13 @@ buildBuiltinScheme name arity =
   else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
   else if name == "showValue" then mkScheme (arrayOf1 (tyFreshVar ())) (primString ())
   else if name == "__vn_panic" then mkScheme (arrayOf1 (primString ())) (tyFreshVar ())
+  else if name == "charToInt" then mkScheme (arrayOf1 (primChar ())) (primInt ())
+  else if name == "intToChar" then mkScheme (arrayOf1 (primInt ())) (primChar ())
+  else if name == "charToString" then mkScheme (arrayOf1 (primChar ())) (primString ())
+  else if name == "intToFloat" then mkScheme (arrayOf1 (primInt ())) (primFloat ())
+  else if name == "floatToInt" then mkScheme (arrayOf1 (primFloat ())) (primInt ())
+  else if name == "strFromFloat" then mkScheme (arrayOf1 (primFloat ())) (primString ())
+  else if name == "strToFloat" then mkScheme (arrayOf1 (primString ())) (primFloat ())
   else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkEffScheme (arrayOf1 (primString ())) (primUnit ()) "io"
   else if name == "readFile" then mkEffScheme (arrayOf1 (primString ())) (primString ()) "io"
   else if name == "writeFile" then mkEffScheme (arrayOf2 (primString ()) (primString ())) (primUnit ()) "io"
@@ -4958,8 +5121,8 @@ tyRequireStringable ty =
   else if k == TyVar then tyUnify r (primString ())
   else if k == TyCon then
     let name = lastDottedSegment (arrayGet (tyNode r) 1) in
-    if name == "Int" || name == "String" then 0
-    else rFail ("type error: string interpolation expects String or Int, got " ++ tyToString r)
+    if name == "Int" || name == "String" || name == "Float" || name == "Char" then 0
+    else rFail ("type error: string interpolation expects String, Int, Float or Char, got " ++ tyToString r)
   else rFail ("type error: string interpolation expects String or Int, got " ++ tyToString r)
 
 tyRequireOrdered ty =
@@ -4969,8 +5132,8 @@ tyRequireOrdered ty =
   else if k == TyVar then tyUnify r (primInt ())
   else if k == TyCon then
     let name = lastDottedSegment (arrayGet (tyNode r) 1) in
-    if name == "Int" || name == "String" then 0
-    else rFail ("type error: ordered comparison expects Int or String, got " ++ tyToString r)
+    if name == "Int" || name == "String" || name == "Float" || name == "Char" then 0
+    else rFail ("type error: ordered comparison expects Int, String, Float or Char, got " ++ tyToString r)
   else rFail ("type error: ordered comparison expects Int or String, got " ++ tyToString r)
 
 tyProjField baseTy label =
@@ -4999,6 +5162,8 @@ inferPat pat expected env =
   if pat.k == PWild then 0
   else if pat.k == PVar then mapSet env (strFromInt pat.id) expected
   else if pat.k == PInt then tyUnify expected (primInt ())
+  else if pat.k == PChar then tyUnify expected (primChar ())
+  else if pat.k == PFloat then tyUnify expected (primFloat ())
   else if pat.k == PString then tyUnify expected (primString ())
   else if pat.k == PUnit then tyUnify expected (primUnit ())
   else if pat.k == PAs then
@@ -5105,6 +5270,8 @@ inferPatList pats tys i n env =
 inferExpr e env =
   let k = e.k in
   if k == RInt then primInt ()
+  else if k == RChar then primChar ()
+  else if k == RFloat then primFloat ()
   else if k == RString then primString ()
   else if k == RInterp then inferInterp e.parts env
   else if k == RVar then envGet env e.id
@@ -5505,14 +5672,31 @@ inferTupleItems items i n env out =
     let _ = arrayPush out (inferExpr (arrayGet items i) env) in
     inferTupleItems items (i + 1) n env out
 
+tyIsFloat ty =
+  let r = tyResolve ty in
+  if tyKind r == TyCon then lastDottedSegment (arrayGet (tyNode r) 1) == "Float" else False
+
+tyIsConNamed ty n =
+  let r = tyResolve ty in
+  if tyKind r == TyCon then lastDottedSegment (arrayGet (tyNode r) 1) == n else False
+
 inferBinOp e env =
   let op = e.op in
   let lt = inferExpr e.lhs env in
   let rt = inferExpr e.rhs env in
-  if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" then
+  if op == "%" then
     let _ = tyUnify lt (primInt ()) in
     let _ = tyUnify rt (primInt ()) in
     primInt ()
+  else if op == "+" || op == "-" || op == "*" || op == "/" then
+    if tyIsFloat lt || tyIsFloat rt then
+      let _ = tyUnify lt (primFloat ()) in
+      let _ = tyUnify rt (primFloat ()) in
+      primFloat ()
+    else
+      let _ = tyUnify lt (primInt ()) in
+      let _ = tyUnify rt (primInt ()) in
+      primInt ()
   else if op == "++" then
     let _ = tyUnify lt (primString ()) in
     let _ = tyUnify rt (primString ()) in
@@ -5532,8 +5716,12 @@ inferBinOp e env =
 
 inferUnOp e env =
   let t = inferExpr e.operand env in
-  let _ = tyUnify t (primInt ()) in
-  primInt ()
+  if tyIsFloat t then
+    let _ = tyUnify t (primFloat ()) in
+    primFloat ()
+  else
+    let _ = tyUnify t (primInt ()) in
+    primInt ()
 
 -- ---------------- exhaustiveness checking ----------------
 
@@ -5894,6 +6082,8 @@ patTerm pat =
   else if pat.k == PWild then tyFreshVarFlag 1
   else if pat.k == PAs then patTerm pat.pat
   else if pat.k == PInt then tyTermConId "Int" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+  else if pat.k == PChar then tyTermConId "Char" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+  else if pat.k == PFloat then tyTermConId "Float" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
   else if pat.k == PString then tyTermConId "String" (arrayNew ())
   else if pat.k == PCon then
     let ci = arrayGet gCtors pat.cid in
@@ -7128,6 +7318,10 @@ emitPat pat val rest =
     else emitPat pat.pat val rest
   else if pat.k == PInt then
     "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
+  else if pat.k == PChar then
+    "if (rt_is_char(" ++ val ++ ") && rt_char_code(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
+  else if pat.k == PFloat then
+    "if (rt_is_float(" ++ val ++ ") && rt_float_as_double(" ++ val ++ ") == (double)(" ++ pat.v ++ ")) {\n" ++ rest ++ "}\n"
   else if pat.k == PString then
     let lit = cStrLit pat.v in
     let len = cStrLen pat.v in
@@ -7282,6 +7476,8 @@ emitGenericCall fn args =
 
 emitExpr e =
   if e.k == RInt then "rt_int((int64_t)" ++ strFromInt e.v ++ "LL)"
+  else if e.k == RChar then "rt_char_new(" ++ strFromInt e.v ++ ")"
+  else if e.k == RFloat then "rt_float_new(" ++ e.v ++ ")"
   else if e.k == RString then
     "rt_str_new(" ++ cStrLit e.v ++ ", " ++ strFromInt (cStrLen e.v) ++ ")"
   else if e.k == RInterp then emitInterp e.parts

@@ -296,3 +296,15 @@ instance Show Unit where
 
 export otherwise : Bool
 otherwise = True
+
+instance Eq Char where
+  eq x y = x == y
+
+instance Eq Float where
+  eq x y = x == y
+
+instance Show Char where
+  show x = showValue x
+
+instance Show Float where
+  show x = showValue x

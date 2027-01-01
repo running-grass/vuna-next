@@ -20,6 +20,21 @@ Val rt_int(int64_t n);
 int rt_is_int(Val v);
 int64_t rt_as_int(Val v);
 
+Val rt_char_new(int32_t code);
+int rt_is_char(Val v);
+int64_t rt_char_code(Val v);
+Val rt_char_to_int(Val c);
+Val rt_int_to_char(Val i);
+Val rt_char_to_string(Val c);
+
+Val rt_float_new(double d);
+int rt_is_float(Val v);
+double rt_float_as_double(Val v);
+Val rt_int_to_float(Val i);
+Val rt_float_to_int(Val f);
+Val rt_str_from_float(Val f);
+Val rt_str_to_float(Val s);
+
 Val rt_alloc_adt(uint32_t ctor, uint32_t n, Val *fields);
 int rt_is_adt(Val v);
 uint32_t rt_adt_tag(Val v);
