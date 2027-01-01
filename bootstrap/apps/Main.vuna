@@ -30,6 +30,24 @@ eCons = 24
 eBinOp = 25
 eUnary = 26
 
+-- Surface type kinds
+stName = 60
+stArrow = 61
+stTuple = 62
+stRecord = 63
+stUnit = 64
+stApp = 65
+stRow = 66
+
+-- Internal type node kinds (B2 type checker)
+tyVar = 200
+tyCon = 201
+tyFun = 202
+tyTuple = 203
+tyRecord = 204
+tyAny = 205
+tyRigid = 206
+
 -- Pattern kinds
 pWild = 30
 pVar = 31
@@ -1273,6 +1291,170 @@ parseRecordFieldsGo fields =
 
 -- ---------------- top-level declarations ----------------
 
+-- ---------------- type parser (B2) ----------------
+
+typeAtomStart () =
+  let t = pcur () in
+  if t.tk == tkIdent then
+    if t.tv == "where" || t.tv == "deriving" || t.tv == "in" then 0 else 1
+  else if t.tk == tkSym && (t.tv == "(" || t.tv == "{" || t.tv == "[") then 1
+  else 0
+
+isImplicitBinderAt () =
+  if isSym "{" then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == tkSym && (tokenAt (closeIdx + 1)).tv == "->" then 1
+    else 0
+  else 0
+
+isExplicitBinderAt () =
+  if isSym "(" then
+    let closeIdx = arrayGet (findMatchingClose "(" ")") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == tkSym && (tokenAt (closeIdx + 1)).tv == "->" then
+      let start = pget 1 + 1 in
+      let t1 = tokenAt start in
+      if t1.tk == tkIdent && (tokenAt (start + 1)).tk == tkSym && (tokenAt (start + 1)).tv == ":" then 1
+      else if t1.tk == tkIntLit && (tokenAt (start + 1)).tk == tkIdent && (tokenAt (start + 2)).tk == tkSym && (tokenAt (start + 2)).tv == ":" then 1
+      else 0
+    else 0
+  else 0
+
+parseExplicitBinderArrow () =
+  let _ = expectSym "(" in
+  let t = pcur () in
+  let _ = if t.tk == tkIntLit then padvance () else 0 in
+  let _ = expectIdent () in
+  let _ = expectSym ":" in
+  let arg = parseType () in
+  let _ = expectSym ")" in
+  let _ = expectSym "->" in
+  let ret = parseTypeArrow () in
+  { k = stArrow, arg = arg, ret = ret }
+
+braceIsRecordType () =
+  if isSym "{" then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    if closeIdx < 0 then 0
+    else
+      let found = arrayNew () in
+      let _ = arrayPush found 0 in
+      let _ = braceScanColon (pget 1 + 1) closeIdx found in
+      arrayGet found 0
+  else 0
+
+braceScanColon i closeIdx found =
+  if i >= closeIdx then 0
+  else
+    let t = tokenAt i in
+    let _ = if t.tk == tkSym && t.tv == ":" then arraySet found 0 1 else 0 in
+    braceScanColon (i + 1) closeIdx found
+
+parseEffectTail () =
+  if isSym "{" && braceIsRecordType () == 0 then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    let _ = if closeIdx < 0 then perr "unterminated effect row" else 0 in
+    pset 1 (closeIdx + 1)
+  else 0
+
+parseType () = parseTypeArrow ()
+
+parseTypeArrow () =
+  if isImplicitBinderAt () == 1 then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    let _ = pset 1 (closeIdx + 2) in
+    parseTypeArrow ()
+  else if isExplicitBinderAt () == 1 then
+    parseExplicitBinderArrow ()
+  else
+    let lhs = parseTypeApp () in
+    if acceptSym "->" == 1 then
+      let _ = parseEffectTail () in
+      let ret = parseTypeArrow () in
+      { k = stArrow, arg = lhs, ret = ret }
+    else lhs
+
+parseTypeApp () =
+  let head = parseTypeAtom () in
+  let args = arrayNew () in
+  let _ = parseTypeAppArgs args in
+  if arrayLength args == 0 then head else { k = stApp, fn = head, args = args }
+
+parseTypeAppArgs args =
+  if typeAtomStart () == 1 then
+    let a = parseTypeAtom () in
+    let _ = arrayPush args a in
+    parseTypeAppArgs args
+  else 0
+
+parseTypeAtom () =
+  let t = pcur () in
+  if t.tk == tkIdent then
+    let name = parseQualifiedName () in
+    { k = stName, name = name }
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then { k = stUnit }
+    else
+      let first = parseType () in
+      if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = parseTypeTupleRest items in
+        let _ = expectSym ")" in
+        { k = stTuple, items = items }
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "{" then parseTypeRecord ()
+  else if isSym "[" then
+    let _ = padvance () in
+    let depth = arrayNew () in
+    let _ = arrayPush depth 1 in
+    let _ = skipTypeRowLoop depth in
+    { k = stRow }
+  else
+    perr ("expected type, got " ++ describeTok t)
+
+parseTypeTupleRest items =
+  let _ = arrayPush items (parseType ()) in
+  if acceptSym "," == 1 then parseTypeTupleRest items else 0
+
+parseTypeRecord () =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  if acceptSym "}" == 1 then
+    { k = stRecord, fields = fields }
+  else
+    let _ = parseTypeRecordFields fields in
+    let _ = expectSym "}" in
+    { k = stRecord, fields = fields }
+
+parseTypeRecordFields fields =
+  let label = expectIdent () in
+  let _ = expectSym ":" in
+  let ty = parseType () in
+  let _ = arrayPush fields { label = label, ty = ty } in
+  if acceptSym "," == 1 then parseTypeRecordFields fields else 0
+
+skipTypeRowLoop depth =
+  let d = arrayGet depth 0 in
+  if d <= 0 then 0
+  else if (pcur ()).tk == tkEof then perr "unterminated row type"
+  else
+    let t = pcur () in
+    let _ = padvance () in
+    let _ =
+      if t.tk == tkSym && t.tv == "[" then arraySet depth 0 (d + 1)
+      else if t.tk == tkSym && t.tv == "]" then arraySet depth 0 (d - 1)
+      else 0
+    in
+    skipTypeRowLoop depth
+
+arrowChainArity ty =
+  if ty.k == stArrow then 1 + arrowChainArity ty.ret else 0
+
 skipTypeToEol () =
   let t = pcur () in
   if t.tk == tkNewline || t.tk == tkDedent || t.tk == tkEof then 0
@@ -1390,9 +1572,10 @@ parseCtorArityRest countBox =
 parseData exportFlag kw line =
   let _ = expectKw kw in
   let name = expectIdent () in
+  let params = arrayNew () in
   let exportCtorsKind = arrayNew () in
   let _ = arrayPush exportCtorsKind 0 in
-  let _ = parseDataHeader exportCtorsKind in
+  let _ = parseDataHeader params exportCtorsKind in
   let _ = if isSym ":" then skipKindToWhere () else 0 in
   let _ = expectKw "where" in
   let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
@@ -1403,7 +1586,7 @@ parseData exportFlag kw line =
   let _ = parseDataCtors ctors in
   let _ = if (pcur ()).tk != tkDedent then perr "unterminated data declaration" else 0 in
   let _ = padvance () in
-  { k = dData, name = name, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", line = line }
+  { k = dData, name = name, params = params, ctors = ctors, exportFlag = exportFlag, exportCtorsKind = arrayGet exportCtorsKind 0, exportCtorList = arrayNew (), isNewtype = kw == "newtype", line = line }
 
 skipKindToWhere () =
   let t = pcur () in
@@ -1419,26 +1602,27 @@ skipKindToWhere () =
     let _ = padvance () in
     skipKindToWhere ()
 
-parseDataHeader exportCtorsKind =
+parseDataHeader params exportCtorsKind =
   let t = pcur () in
-  if isSym ":" || isKw "where" then 0
+  if isSym ":" || isKw "where" || t.tk == tkNewline || t.tk == tkEof then 0
   else if isSym "(" && (ppeek 1).tk == tkSym && (ppeek 1).tv == ".." && (ppeek 2).tk == tkSym && (ppeek 2).tv == ")" then
     let _ = padvance () in
     let _ = padvance () in
     let _ = padvance () in
     let _ = arraySet exportCtorsKind 0 1 in
-    parseDataHeader exportCtorsKind
+    parseDataHeader params exportCtorsKind
   else if isSym "(" then
     let closeIdx = findMatchingClose "(" ")" in
     let _ = pset 1 (arrayGet closeIdx 0 + 1) in
-    parseDataHeader exportCtorsKind
+    parseDataHeader params exportCtorsKind
   else if isSym "{" then
     let closeIdx = findMatchingClose "{" "}" in
     let _ = pset 1 (arrayGet closeIdx 0 + 1) in
-    parseDataHeader exportCtorsKind
+    parseDataHeader params exportCtorsKind
   else if t.tk == tkIdent then
     let _ = padvance () in
-    parseDataHeader exportCtorsKind
+    let _ = if isLowerIdent t.tv then arrayPush params t.tv else 0 in
+    parseDataHeader params exportCtorsKind
   else
     perr ("unexpected token in data header: " ++ describeTok t)
 
@@ -1456,18 +1640,17 @@ parseDataCtors ctors =
       t.tv
     else expectIdent () in
     let _ = expectSym ":" in
-    let _ = skipImplicitBinders () in
-    let countBox = arrayNew () in
-    let _ = arrayPush countBox 0 in
-    let _ = parseCtorArityRest countBox in
-    let _ = arrayPush ctors { cname = cname, carity = arrayGet countBox 0, cline = line } in
+    let ctype = parseType () in
+    let arity = arrowChainArity ctype in
+    let _ = arrayPush ctors { cname = cname, carity = arity, cline = line, ctype = ctype } in
     let _ = pskipNewlines () in
     parseDataCtors ctors
 
 parseRecordDecl exportFlag line =
   let _ = expectKw "record" in
   let name = expectIdent () in
-  let _ = skipUntilWhere () in
+  let params = arrayNew () in
+  let _ = parseRecordHeader params in
   let _ = expectKw "where" in
   let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
   let _ = if (pcur ()).tk != tkIndent then perr "expected indented field block after 'where'" else 0 in
@@ -1477,7 +1660,25 @@ parseRecordDecl exportFlag line =
   let _ = parseRecordFieldsDecl fields in
   let _ = if (pcur ()).tk != tkDedent then perr "unterminated record declaration" else 0 in
   let _ = padvance () in
-  { k = dRecord, name = name, fields = fields, exportFlag = exportFlag, line = line }
+  { k = dRecord, name = name, params = params, fields = fields, exportFlag = exportFlag, line = line }
+
+parseRecordHeader params =
+  let t = pcur () in
+  if isKw "where" || t.tk == tkNewline || t.tk == tkEof then 0
+  else if isSym "(" then
+    let closeIdx = findMatchingClose "(" ")" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseRecordHeader params
+  else if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseRecordHeader params
+  else if t.tk == tkIdent then
+    let _ = padvance () in
+    let _ = if isLowerIdent t.tv then arrayPush params t.tv else 0 in
+    parseRecordHeader params
+  else
+    perr ("unexpected token in record header: " ++ describeTok t)
 
 skipUntilWhere () =
   let t = pcur () in
@@ -1500,9 +1701,9 @@ parseRecordFieldsDecl fields =
     let line = (pcur ()).tl in
     let fname = expectIdent () in
     let _ = expectSym ":" in
-    let _ = skipTypeToEol () in
+    let ftype = parseType () in
     let _ = if (pcur ()).tk == tkNewline then padvance () else 0 in
-    let _ = arrayPush fields { fname = fname, fline = line } in
+    let _ = arrayPush fields { fname = fname, ftype = ftype, fline = line } in
     let _ = pskipNewlines () in
     parseRecordFieldsDecl fields
 
@@ -1569,18 +1770,18 @@ parseTopDecl () =
     let _ = padvance () in
     let name = expectIdent () in
     let _ = expectSym ":" in
-    let _ = skipTypeToEol () in
+    let stype = parseType () in
     let _ = expectNewlineOpt () in
-    { k = dSig, name = name, exportFlag = exportFlag, line = t.tl }
+    { k = dSig, name = name, stype = stype, isAxiom = 1, exportFlag = exportFlag, line = t.tl }
   else if kw == "class" || kw == "instance" || kw == "effect" || kw == "handler" then
     perr ("'" ++ kw ++ "' declarations are not part of the B0 subset")
   else
     let name = expectIdent () in
     if isSym ":" then
       let _ = padvance () in
-      let _ = skipTypeToEol () in
+      let stype = parseType () in
       let _ = expectNewlineOpt () in
-      { k = dSig, name = name, exportFlag = exportFlag, line = t.tl }
+      { k = dSig, name = name, stype = stype, isAxiom = 0, exportFlag = exportFlag, line = t.tl }
     else
       let pats = arrayNew () in
       let _ = parseClausePats pats in
@@ -2396,16 +2597,1432 @@ arrayOf x =
   a
 
 -- ---------------------------------------------------------------
+-- Type checker (B2)
+-- ---------------------------------------------------------------
+
+makeBox0 () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  a
+
+makeTyStore () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  a
+
+makePrimSlots () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  a
+
+gTyNodes = makeTyStore ()
+gTyPrims = makePrimSlots ()
+gBuiltinSchemes = mapNew ()
+gTyCtors = mapNew ()
+
+tyNode id = arrayGet gTyNodes id
+tyKind id = arrayGet (tyNode id) 0
+
+tyNewNode kind =
+  let n = arrayNew () in
+  let _ = arrayPush n kind in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyFreshVar () =
+  let n = arrayNew () in
+  let _ = arrayPush n tyVar in
+  let _ = arrayPush n (0 - 1) in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyFreshRigid name =
+  let n = arrayNew () in
+  let _ = arrayPush n tyRigid in
+  let _ = arrayPush n name in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyConId name args =
+  let n = arrayNew () in
+  let _ = arrayPush n tyCon in
+  let _ = arrayPush n name in
+  let _ = arrayPush n args in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyFunId arg ret =
+  let n = arrayNew () in
+  let _ = arrayPush n tyFun in
+  let _ = arrayPush n arg in
+  let _ = arrayPush n ret in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyTupleId items =
+  let n = arrayNew () in
+  let _ = arrayPush n tyTuple in
+  let _ = arrayPush n items in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+tyRecordId fields open =
+  let n = arrayNew () in
+  let _ = arrayPush n tyRecord in
+  let _ = arrayPush n fields in
+  let _ = arrayPush n open in
+  let _ = arrayPush gTyNodes n in
+  arrayLength gTyNodes - 1
+
+canonicalTypeName label fallback =
+  if mapHas (rScopeT ()) label then (mapGet (rScopeT ()) label 0).tiCanonical
+  else fallback
+
+primAny () =
+  let cached = arrayGet gTyPrims 6 in
+  if cached != 0 then cached
+  else
+    let id = tyNewNode tyAny in
+    let _ = arraySet gTyPrims 6 id in
+    id
+
+primCon idx label fallback =
+  let cached = arrayGet gTyPrims idx in
+  if cached != 0 then cached
+  else
+    let name = if idx == 0 || idx == 1 || idx == 4 || idx == 5 then fallback else canonicalTypeName label fallback in
+    let id = tyConId name (arrayNew ()) in
+    let _ = arraySet gTyPrims idx id in
+    id
+
+primInt () = primCon 0 "Int" "Int"
+primString () = primCon 1 "String" "String"
+primBool () = primCon 2 "Bool" "Prelude.Bool"
+primUnit () = primCon 3 "Unit" "Prelude.Unit"
+primArray () = primCon 4 "Array" "Array"
+primMap () = primCon 5 "Map" "Map"
+
+tyResolve id =
+  let n = arrayGet gTyNodes id in
+  if arrayGet n 0 != tyVar then id
+  else
+    let b = arrayGet n 1 in
+    if b < 0 then id
+    else
+      let r = tyResolve b in
+      let _ = arraySet n 1 r in
+      r
+
+tyToString id =
+  let r = tyResolve id in
+  let n = tyNode r in
+  let k = arrayGet n 0 in
+  if k == tyVar then "t" ++ strFromInt r
+  else if k == tyRigid then arrayGet n 1
+  else if k == tyAny then "Any"
+  else if k == tyCon then tyConToString (arrayGet n 1) (arrayGet n 2)
+  else if k == tyFun then tyFunToString n
+  else if k == tyTuple then tyTupleToString (arrayGet n 1)
+  else if k == tyRecord then tyRecordToString n
+  else "?"
+
+tyConToString name args =
+  let short = lastDottedSegment name in
+  if arrayLength args == 0 then short
+  else
+    let parts = arrayNew () in
+    let _ = tyArgStrings args 0 (arrayLength args) parts in
+    "(" ++ short ++ " " ++ cat (joinWith parts " ") ++ ")"
+
+tyArgStrings args i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (tyToString (arrayGet args i)) in
+    tyArgStrings args (i + 1) n out
+
+tyFunToString n =
+  let a = arrayGet n 1 in
+  let r = arrayGet n 2 in
+  let ar = tyResolve a in
+  let astr = tyToString a in
+  let argStr = if tyKind ar == tyFun then "(" ++ astr ++ ")" else astr in
+  argStr ++ " -> " ++ tyToString r
+
+tyTupleToString items =
+  let parts = arrayNew () in
+  let _ = tyArgStrings items 0 (arrayLength items) parts in
+  "(" ++ cat (joinWith parts ", ") ++ ")"
+
+tyRecordToString n =
+  let fields = arrayGet n 1 in
+  let keys = mapKeys fields in
+  let parts = arrayNew () in
+  let _ = tyRecordFieldStrings keys 0 (arrayLength keys) fields parts in
+  let openFlag = arrayGet n 2 in
+  let body = cat (joinWith parts ", ") in
+  if openFlag == 1 then "{ " ++ body ++ " | .. }" else "{ " ++ body ++ " }"
+
+tyRecordFieldStrings keys i n fields out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = arrayPush out (k ++ " : " ++ tyToString (mapGet fields k 0)) in
+    tyRecordFieldStrings keys (i + 1) n fields out
+
+tyUnifyFail a b =
+  rFail ("type error: cannot unify " ++ tyToString a ++ " with " ++ tyToString b)
+
+tyOccurs v t =
+  let vv = tyResolve v in
+  let tt = tyResolve t in
+  if vv == tt then 1
+  else
+    let n = tyNode tt in
+    let k = arrayGet n 0 in
+    if k == tyVar || k == tyRigid || k == tyAny then 0
+    else if k == tyCon then tyOccursList vv (arrayGet n 2)
+    else if k == tyFun then
+      if tyOccurs vv (arrayGet n 1) == 1 then 1 else tyOccurs vv (arrayGet n 2)
+    else if k == tyTuple then tyOccursList vv (arrayGet n 1)
+    else if k == tyRecord then tyOccursRecord vv (arrayGet n 1)
+    else 0
+
+tyOccursList v arr =
+  tyOccursListGo v arr 0 (arrayLength arr)
+
+tyOccursListGo v arr i n =
+  if i >= n then 0
+  else if tyOccurs v (arrayGet arr i) == 1 then 1
+  else tyOccursListGo v arr (i + 1) n
+
+tyOccursRecord v fields =
+  let keys = mapKeys fields in
+  tyOccursMapKeys v fields keys 0 (arrayLength keys)
+
+tyOccursMapKeys v fields keys i n =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    if tyOccurs v (mapGet fields k 0) == 1 then 1
+    else tyOccursMapKeys v fields keys (i + 1) n
+
+tyUnify a b =
+  let ra = tyResolve a in
+  let rb = tyResolve b in
+  if ra == rb then 0
+  else
+    let na = tyNode ra in
+    let nb = tyNode rb in
+    let ka = arrayGet na 0 in
+    let kb = arrayGet nb 0 in
+    if ka == tyAny || kb == tyAny then 0
+    else if ka == tyVar then
+      let _ = if tyOccurs ra rb == 1 then rFail ("type error: infinite type " ++ tyToString ra ++ " ~ " ++ tyToString rb) else 0 in
+      arraySet na 1 rb
+    else if kb == tyVar then
+      let _ = if tyOccurs rb ra == 1 then rFail ("type error: infinite type " ++ tyToString rb ++ " ~ " ++ tyToString ra) else 0 in
+      arraySet nb 1 ra
+    else if ka != kb then tyUnifyFail ra rb
+    else if ka == tyRigid then tyUnifyFail ra rb
+    else if ka == tyCon then
+      let naName = arrayGet na 1 in
+      let nbName = arrayGet nb 1 in
+      if naName != nbName then tyUnifyFail ra rb
+      else tyUnifyLists (arrayGet na 2) (arrayGet nb 2) 0 (arrayLength (arrayGet na 2))
+    else if ka == tyFun then
+      let _ = tyUnify (arrayGet na 1) (arrayGet nb 1) in
+      tyUnify (arrayGet na 2) (arrayGet nb 2)
+    else if ka == tyTuple then
+      let ia = arrayGet na 1 in
+      let ib = arrayGet nb 1 in
+      if arrayLength ia != arrayLength ib then tyUnifyFail ra rb
+      else tyUnifyLists ia ib 0 (arrayLength ia)
+    else if ka == tyRecord then tyUnifyRecord ra na rb nb
+    else 0
+
+tyUnifyLists a b i n =
+  if i >= n then 0
+  else
+    let _ = tyUnify (arrayGet a i) (arrayGet b i) in
+    tyUnifyLists a b (i + 1) n
+
+tyUnifyRecord ra na rb nb =
+  let fa = arrayGet na 1 in
+  let fb = arrayGet nb 1 in
+  let openA = arrayGet na 2 in
+  let openB = arrayGet nb 2 in
+  let ka = mapKeys fa in
+  let kb = mapKeys fb in
+  let onlyA = arrayNew () in
+  let onlyB = arrayNew () in
+  let _ = tyUnifyCommonFields ka 0 (arrayLength ka) fa fb in
+  let _ = tyCollectExtraKeys ka 0 (arrayLength ka) fb onlyA in
+  let _ = tyCollectExtraKeys kb 0 (arrayLength kb) fa onlyB in
+  let _ = tyAddExtraFields onlyA fa fb openB ra rb in
+  let _ = tyAddExtraFields onlyB fb fa openA ra rb in
+  let newOpen = if openA == 1 && openB == 1 then 1 else 0 in
+  let _ = arraySet na 2 newOpen in
+  arraySet nb 2 newOpen
+
+tyUnifyCommonFields keys i n fa fb =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = if mapHas fb k then tyUnify (mapGet fa k 0) (mapGet fb k 0) else 0 in
+    tyUnifyCommonFields keys (i + 1) n fa fb
+
+tyCollectExtraKeys keys i n other out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = if mapHas other k then 0 else arrayPush out k in
+    tyCollectExtraKeys keys (i + 1) n other out
+
+tyAddExtraFields keys src dst openFlag ra rb =
+  if arrayLength keys == 0 then 0
+  else if openFlag == 0 then tyUnifyFail ra rb
+  else
+    let _ = tyAddExtraFieldsGo keys src dst 0 (arrayLength keys) in
+    0
+
+tyAddExtraFieldsGo keys src dst i n =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet dst k (mapGet src k 0) in
+    tyAddExtraFieldsGo keys src dst (i + 1) n
+
+tyMakeFun arg ret = tyFunId arg ret
+
+tyApplyType fnTy argTy =
+  let r = tyResolve fnTy in
+  let k = tyKind r in
+  if k == tyAny then primAny ()
+  else if k == tyFun then
+    let n = tyNode r in
+    let _ = tyUnify (arrayGet n 1) argTy in
+    arrayGet n 2
+  else if k == tyVar then
+    let ret = tyFreshVar () in
+    let _ = tyUnify r (tyMakeFun argTy ret) in
+    ret
+  else
+    rFail ("type error: expected a function, got " ++ tyToString r)
+
+-- ---------------- type schemes ----------------
+
+makeScheme vars ty = { scVars = vars, scType = ty }
+
+tyFreeVars ty vars seen =
+  let r = tyResolve ty in
+  let n = tyNode r in
+  let k = arrayGet n 0 in
+  if k == tyVar then
+    let key = strFromInt r in
+    if mapHas seen key then 0
+    else
+      let _ = mapSet seen key 1 in
+      arrayPush vars r
+  else if k == tyCon then
+    tyFreeVarsList (arrayGet n 2) vars seen 0 (arrayLength (arrayGet n 2))
+  else if k == tyFun then
+    let _ = tyFreeVars (arrayGet n 1) vars seen in
+    tyFreeVars (arrayGet n 2) vars seen
+  else if k == tyTuple then
+    tyFreeVarsList (arrayGet n 1) vars seen 0 (arrayLength (arrayGet n 1))
+  else if k == tyRecord then
+    tyFreeVarsRecord (arrayGet n 1) vars seen
+  else 0
+
+tyFreeVarsList arr vars seen i n =
+  if i >= n then 0
+  else
+    let _ = tyFreeVars (arrayGet arr i) vars seen in
+    tyFreeVarsList arr vars seen (i + 1) n
+
+tyFreeVarsRecord fields vars seen =
+  let keys = mapKeys fields in
+  let _ = tyFreeVarsRecordGo fields keys vars seen 0 (arrayLength keys) in
+  0
+
+tyFreeVarsRecordGo fields keys vars seen i n =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = tyFreeVars (mapGet fields k 0) vars seen in
+    tyFreeVarsRecordGo fields keys vars seen (i + 1) n
+
+tyGeneralize ty =
+  let vars = arrayNew () in
+  let seen = mapNew () in
+  let _ = tyFreeVars ty vars seen in
+  makeScheme vars (tyResolve ty)
+
+tyCloneSubst ty subst =
+  let r = tyResolve ty in
+  let n = tyNode r in
+  let k = arrayGet n 0 in
+  if k == tyVar then
+    let key = strFromInt r in
+    if mapHas subst key then mapGet subst key 0 else r
+  else if k == tyCon then
+    let oldArgs = arrayGet n 2 in
+    let newArgs = arrayNew () in
+    let _ = tyCloneArray oldArgs newArgs subst 0 (arrayLength oldArgs) in
+    tyConId (arrayGet n 1) newArgs
+  else if k == tyFun then
+    let a = tyCloneSubst (arrayGet n 1) subst in
+    let ret = tyCloneSubst (arrayGet n 2) subst in
+    tyFunId a ret
+  else if k == tyTuple then
+    let oldItems = arrayGet n 1 in
+    let newItems = arrayNew () in
+    let _ = tyCloneArray oldItems newItems subst 0 (arrayLength oldItems) in
+    tyTupleId newItems
+  else if k == tyRecord then
+    let oldFields = arrayGet n 1 in
+    let keys = mapKeys oldFields in
+    let newFields = mapNew () in
+    let _ = tyCloneRecordFields keys 0 (arrayLength keys) oldFields newFields subst in
+    tyRecordId newFields (arrayGet n 2)
+  else r
+
+tyCloneArray old new subst i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush new (tyCloneSubst (arrayGet old i) subst) in
+    tyCloneArray old new subst (i + 1) n
+
+tyCloneRecordFields keys i n old new subst =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = mapSet new k (tyCloneSubst (mapGet old k 0) subst) in
+    tyCloneRecordFields keys (i + 1) n old new subst
+
+tyInstantiate scheme mode =
+  let vars = scheme.scVars in
+  let subst = mapNew () in
+  let _ = tyInstantiateVars vars 0 (arrayLength vars) mode subst in
+  tyCloneSubst scheme.scType subst
+
+tyInstantiateVars vars i n mode subst =
+  if i >= n then 0
+  else
+    let old = arrayGet vars i in
+    let fresh = if mode == 1 then tyFreshRigid ("a" ++ strFromInt i) else tyFreshVar () in
+    let _ = mapSet subst (strFromInt old) fresh in
+    tyInstantiateVars vars (i + 1) n mode subst
+
+schemeBoxSet box sc =
+  if arrayLength box == 0 then arrayPush box sc else arraySet box 0 sc
+
+schemeBoxGet box =
+  if arrayLength box == 0 then makeScheme (arrayNew ()) (primAny ())
+  else arrayGet box 0
+
+schemeBoxHas box = if arrayLength box > 0 then 1 else 0
+
+anyScheme () = makeScheme (arrayNew ()) (primAny ())
+
+-- ---------------- surface type resolution ----------------
+
+lookupTypeInfo name =
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    if m < 2 then rFail ("invalid qualified type name '" ++ name ++ "'")
+    else
+      let qual = joinSegs segs (m - 1) in
+      let member = arrayGet segs (m - 1) in
+      if mapHas (rQuals ()) qual then
+        let minfo = mapGet (rQuals ()) qual 0 in
+        if mapHas minfo.miExpType member then (mapGet minfo.miExpType member 0).eObj
+        else rFail ("module '" ++ minfo.miName ++ "' does not export type '" ++ member ++ "'")
+      else rFail ("unknown module qualifier '" ++ qual ++ "' in type")
+  else if mapHas (rScopeT ()) name then mapGet (rScopeT ()) name 0
+  else rFail ("unknown type '" ++ name ++ "'")
+
+resolveTyName name varmap =
+  if name == "Int" then primInt ()
+  else if name == "String" then primString ()
+  else if name == "Bool" then
+    if mapHas (rScopeT ()) "Bool" then applyTypeInfo (lookupTypeInfo "Bool") (arrayNew ())
+    else primBool ()
+  else if name == "Unit" then
+    if mapHas (rScopeT ()) "Unit" then applyTypeInfo (lookupTypeInfo "Unit") (arrayNew ())
+    else primUnit ()
+  else if name == "Array" then primArray ()
+  else if name == "Map" then primMap ()
+  else if name == "Any" then primAny ()
+  else if name == "Type" || name == "Row" then primAny ()
+  else if isLowerIdent name then
+    if mapHas varmap name then mapGet varmap name 0
+    else
+      let v = tyFreshVar () in
+      let _ = mapSet varmap name v in
+      v
+  else
+    let tinfo = lookupTypeInfo name in
+    applyTypeInfo tinfo (arrayNew ())
+
+resolveTyAst ast varmap =
+  let k = ast.k in
+  if k == stName then resolveTyName ast.name varmap
+  else if k == stUnit then primUnit ()
+  else if k == stArrow then
+    let a = resolveTyAst ast.arg varmap in
+    let r = resolveTyAst ast.ret varmap in
+    tyMakeFun a r
+  else if k == stTuple then
+    let items = ast.items in
+    let out = arrayNew () in
+    let _ = resolveTyAstList items 0 (arrayLength items) varmap out in
+    tyTupleId out
+  else if k == stRecord then
+    let fields = ast.fields in
+    let out = mapNew () in
+    let _ = resolveTyRecordFields fields 0 (arrayLength fields) varmap out in
+    tyRecordId out 0
+  else if k == stApp then
+    resolveTyApp ast.fn ast.args varmap
+  else if k == stRow then primAny ()
+  else rFail ("unsupported type syntax kind " ++ strFromInt k)
+
+resolveTyAstList arr i n varmap out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (resolveTyAst (arrayGet arr i) varmap) in
+    resolveTyAstList arr (i + 1) n varmap out
+
+resolveTyRecordFields fields i n varmap out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = mapSet out f.label (resolveTyAst f.ty varmap) in
+    resolveTyRecordFields fields (i + 1) n varmap out
+
+resolveTyApp fn args varmap =
+  if fn.k != stName then rFail "type application requires a named type constructor"
+  else
+    let name = fn.name in
+    if name == "Int" || name == "String" || name == "Bool" || name == "Unit" || name == "Array" || name == "Map" || name == "Any" || isLowerIdent name then
+      rFail ("type '" ++ name ++ "' does not take type arguments")
+    else
+      let tinfo = lookupTypeInfo name in
+      let rargs = arrayNew () in
+      let _ = resolveTyAstList args 0 (arrayLength args) varmap rargs in
+      applyTypeInfo tinfo rargs
+
+applyTypeInfo tinfo args =
+  let params = tinfo.tiParams in
+  if arrayLength args != arrayLength params then
+    rFail ("type '" ++ tinfo.tiName ++ "' expects " ++ strFromInt (arrayLength params) ++ " type arguments, got " ++ strFromInt (arrayLength args))
+  else if tinfo.tiIsRecord == 1 then
+    let box = tinfo.tiTemplateBox in
+    let template = arrayGet box 0 in
+    let _ = if template == 0 then rFail ("record type '" ++ tinfo.tiName ++ "' is not finished") else 0 in
+    let paramVars = arrayGet box 1 in
+    if arrayLength params == 0 then template
+    else
+      let subst = mapNew () in
+      let _ = applyTypeSubst paramVars args subst 0 (arrayLength params) in
+      tyCloneSubst template subst
+  else
+    tyConId tinfo.tiCanonical args
+
+applyTypeSubst paramVars args subst i n =
+  if i >= n then 0
+  else
+    let _ = mapSet subst (strFromInt (arrayGet paramVars i)) (arrayGet args i) in
+    applyTypeSubst paramVars args subst (i + 1) n
+
+tyArrowResult ty =
+  let r = tyResolve ty in
+  if tyKind r == tyFun then tyArrowResult (arrayGet (tyNode r) 2)
+  else r
+
+tyArrowArgs ty n =
+  let out = arrayNew () in
+  let _ = tyArrowArgsGo ty n out in
+  out
+
+tyArrowArgsGo ty n out =
+  if n <= 0 then 0
+  else
+    let r = tyResolve ty in
+    if tyKind r != tyFun then rFail "function signature has too few arrows for its clauses"
+    else
+      let node = tyNode r in
+      let _ = arrayPush out (arrayGet node 1) in
+      tyArrowArgsGo (arrayGet node 2) (n - 1) out
+
+finishDataDecl info decl =
+  let tinfo = mapGet info.miLocalType decl.name 0 in
+  let ctors = decl.ctors in
+  let _ = finishDataCtors info decl tinfo ctors 0 (arrayLength ctors) in
+  0
+
+finishDataCtors info decl tinfo ctors i n =
+  if i >= n then 0
+  else
+    let cd = arrayGet ctors i in
+    let ci = mapGet info.miLocalCtor cd.cname 0 in
+    let varmap = mapNew () in
+    let cty = resolveTyAst cd.ctype varmap in
+    let ret = tyArrowResult cty in
+    let rr = tyResolve ret in
+    let _ =
+      if tyKind rr != tyCon then
+        rFail ("constructor '" ++ cd.cname ++ "' must return type '" ++ tinfo.tiName ++ "'")
+      else if (arrayGet (tyNode rr) 1) != tinfo.tiCanonical then
+        rFail ("constructor '" ++ cd.cname ++ "' returns wrong type '" ++ tyToString rr ++ "'")
+      else if arrayLength (arrayGet (tyNode rr) 2) != arrayLength tinfo.tiParams then
+        rFail ("constructor '" ++ cd.cname ++ "' has wrong number of type arguments")
+      else 0
+    in
+    let sc = tyGeneralize cty in
+    let _ = schemeBoxSet ci.ciSchemeBox sc in
+    let _ = registerExhaustCtor tinfo ci in
+    finishDataCtors info decl tinfo ctors (i + 1) n
+
+registerExhaustCtor tinfo ci =
+  let key = tinfo.tiCanonical in
+  if mapHas gTyCtors key then
+    let arr = mapGet gTyCtors key 0 in
+    arrayPush arr ci
+  else
+    let arr = arrayNew () in
+    let _ = arrayPush arr ci in
+    mapSet gTyCtors key arr
+
+finishRecordDecl info decl =
+  let tinfo = mapGet info.miLocalType decl.name 0 in
+  let params = tinfo.tiParams in
+  let varmap = mapNew () in
+  let paramVars = arrayNew () in
+  let _ = finishRecordParams params 0 (arrayLength params) varmap paramVars in
+  let fieldsMap = mapNew () in
+  let fields = decl.fields in
+  let _ = finishRecordFields fields 0 (arrayLength fields) varmap fieldsMap in
+  let recTy = tyRecordId fieldsMap 0 in
+  let box = tinfo.tiTemplateBox in
+  let _ = arraySet box 0 recTy in
+  arraySet box 1 paramVars
+
+finishRecordParams params i n varmap paramVars =
+  if i >= n then 0
+  else
+    let p = arrayGet params i in
+    let v = tyFreshVar () in
+    let _ = mapSet varmap p v in
+    let _ = arrayPush paramVars v in
+    finishRecordParams params (i + 1) n varmap paramVars
+
+finishRecordFields fields i n varmap out =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = mapSet out f.fname (resolveTyAst f.ftype varmap) in
+    finishRecordFields fields (i + 1) n varmap out
+
+finishLocalTypeDecls info decls =
+  let _ = finishLocalTypeDeclsGo info decls 0 (arrayLength decls) in
+  0
+
+finishLocalTypeDeclsGo info decls i n =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == dData then finishDataDecl info d
+      else if d.k == dRecord then finishRecordDecl info d
+      else 0
+    in
+    finishLocalTypeDeclsGo info decls (i + 1) n
+
+-- ---------------- builtin schemes ----------------
+
+arrayOf1 a =
+  let arr = arrayNew () in
+  let _ = arrayPush arr a in
+  arr
+
+arrayOf2 a b =
+  let arr = arrayNew () in
+  let _ = arrayPush arr a in
+  let _ = arrayPush arr b in
+  arr
+
+arrayOf3 a b c =
+  let arr = arrayNew () in
+  let _ = arrayPush arr a in
+  let _ = arrayPush arr b in
+  let _ = arrayPush arr c in
+  arr
+
+tyArrowChain args ret i =
+  if i >= arrayLength args then ret
+  else tyMakeFun (arrayGet args i) (tyArrowChain args ret (i + 1))
+
+mkScheme args ret =
+  tyGeneralize (tyArrowChain args ret 0)
+
+builtinScheme info =
+  let name = info.biName in
+  if mapHas gBuiltinSchemes name then mapGet gBuiltinSchemes name 0
+  else
+    let sc = buildBuiltinScheme name info.biArity in
+    let _ = mapSet gBuiltinSchemes name sc in
+    sc
+
+buildBuiltinScheme name arity =
+  if name == "strLength" then mkScheme (arrayOf1 (primString ())) (primInt ())
+  else if name == "strAt" then mkScheme (arrayOf2 (primString ()) (primInt ())) (primInt ())
+  else if name == "strSubstring" then mkScheme (arrayOf3 (primInt ()) (primInt ()) (primString ())) (primString ())
+  else if name == "strFromInt" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "strToInt" then mkScheme (arrayOf1 (primString ())) (primInt ())
+  else if name == "strFromCode" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "strConcat" then mkScheme (arrayOf2 (primString ()) (primString ())) (primString ())
+  else if name == "strConcatArray" then mkScheme (arrayOf1 (primArray ())) (primString ())
+  else if name == "strEq" then mkScheme (arrayOf2 (primString ()) (primString ())) (primBool ())
+  else if name == "print" || name == "println" || name == "eprint" || name == "eprintln" then mkScheme (arrayOf1 (primString ())) (primUnit ())
+  else if name == "readFile" then mkScheme (arrayOf1 (primString ())) (primString ())
+  else if name == "writeFile" then mkScheme (arrayOf2 (primString ()) (primString ())) (primUnit ())
+  else if name == "fileExists" then mkScheme (arrayOf1 (primString ())) (primBool ())
+  else if name == "system" then mkScheme (arrayOf1 (primString ())) (primInt ())
+  else if name == "exit" then mkScheme (arrayOf1 (primInt ())) (primUnit ())
+  else if name == "argCount" then mkScheme (arrayOf1 (primUnit ())) (primInt ())
+  else if name == "argAt" then mkScheme (arrayOf1 (primInt ())) (primString ())
+  else if name == "arrayNew" then mkScheme (arrayOf1 (primUnit ())) (primArray ())
+  else if name == "arrayPush" then mkScheme (arrayOf2 (primArray ()) (tyFreshVar ())) (primUnit ())
+  else if name == "arrayGet" then mkScheme (arrayOf2 (primArray ()) (primInt ())) (primAny ())
+  else if name == "arraySet" then mkScheme (arrayOf3 (primArray ()) (primInt ()) (primAny ())) (primUnit ())
+  else if name == "arrayLength" then mkScheme (arrayOf1 (primArray ())) (primInt ())
+  else if name == "mapNew" then mkScheme (arrayOf1 (primUnit ())) (primMap ())
+  else if name == "mapSet" then mkScheme (arrayOf3 (primMap ()) (primString ()) (primAny ())) (primUnit ())
+  else if name == "mapGet" then mkScheme (arrayOf3 (primMap ()) (primString ()) (primAny ())) (primAny ())
+  else if name == "mapHas" then mkScheme (arrayOf2 (primMap ()) (primString ())) (primBool ())
+  else if name == "mapRemove" then mkScheme (arrayOf2 (primMap ()) (primString ())) (primUnit ())
+  else if name == "mapKeys" then mkScheme (arrayOf1 (primMap ())) (primArray ())
+  else if name == "firstOf" then
+    let a = tyFreshVar () in
+    let b = tyFreshVar () in
+    mkScheme (arrayOf1 (tyTupleId (arrayOf2 a b))) a
+  else if name == "secondOf" then
+    let a = tyFreshVar () in
+    let b = tyFreshVar () in
+    mkScheme (arrayOf1 (tyTupleId (arrayOf2 a b))) b
+  else buildFallbackBuiltinScheme arity
+
+buildFallbackBuiltinScheme arity =
+  let args = arrayNew () in
+  let _ = buildFallbackArgs args 0 arity in
+  mkScheme args (primAny ())
+
+buildFallbackArgs args i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush args (primAny ()) in
+    buildFallbackArgs args (i + 1) n
+
+-- ---------------- pattern and expression typing ----------------
+
+envGet env id =
+  let key = strFromInt id in
+  if mapHas env key then mapGet env key 0
+  else rFail ("internal: unbound typed variable " ++ key)
+
+tyRequireStringable ty =
+  let r = tyResolve ty in
+  let k = tyKind r in
+  if k == tyAny then 0
+  else if k == tyVar then tyUnify r (primString ())
+  else if k == tyCon then
+    let name = lastDottedSegment (arrayGet (tyNode r) 1) in
+    if name == "Int" || name == "String" then 0
+    else rFail ("type error: string interpolation expects String or Int, got " ++ tyToString r)
+  else rFail ("type error: string interpolation expects String or Int, got " ++ tyToString r)
+
+tyRequireOrdered ty =
+  let r = tyResolve ty in
+  let k = tyKind r in
+  if k == tyAny then 0
+  else if k == tyVar then tyUnify r (primInt ())
+  else if k == tyCon then
+    let name = lastDottedSegment (arrayGet (tyNode r) 1) in
+    if name == "Int" || name == "String" then 0
+    else rFail ("type error: ordered comparison expects Int or String, got " ++ tyToString r)
+  else rFail ("type error: ordered comparison expects Int or String, got " ++ tyToString r)
+
+tyProjField baseTy label =
+  let r = tyResolve baseTy in
+  let k = tyKind r in
+  if k == tyAny then primAny ()
+  else if k == tyVar then
+    let fmap = mapNew () in
+    let ft = tyFreshVar () in
+    let _ = mapSet fmap label ft in
+    let recTy = tyRecordId fmap 1 in
+    let _ = tyUnify r recTy in
+    ft
+  else if k == tyRecord then
+    let node = tyNode r in
+    let fields = arrayGet node 1 in
+    if mapHas fields label then mapGet fields label 0
+    else if arrayGet node 2 == 1 then
+      let ft = tyFreshVar () in
+      let _ = mapSet fields label ft in
+      ft
+    else rFail ("type error: record has no field '" ++ label ++ "' in " ++ tyToString r)
+  else rFail ("type error: field projection '" ++ label ++ "' requires a record, got " ++ tyToString r)
+
+inferPat pat expected env =
+  if pat.k == pWild then 0
+  else if pat.k == pVar then mapSet env (strFromInt pat.id) expected
+  else if pat.k == pInt then tyUnify expected (primInt ())
+  else if pat.k == pString then tyUnify expected (primString ())
+  else if pat.k == pUnit then tyUnify expected (primUnit ())
+  else if pat.k == pAs then
+    let _ = if pat.id >= 0 then mapSet env (strFromInt pat.id) expected else 0 in
+    inferPat pat.pat expected env
+  else if pat.k == pTuple then inferPatTuple pat expected env
+  else if pat.k == pRecord then inferPatRecord pat expected env
+  else if pat.k == pCon then inferPatCon pat expected env
+  else rFail ("internal: unsupported pattern in type checker kind " ++ strFromInt pat.k)
+
+inferPatTuple pat expected env =
+  let n = arrayLength pat.items in
+  let r = tyResolve expected in
+  let k = tyKind r in
+  let itemTys = arrayNew () in
+  let _ =
+    if k == tyAny then fillTyArray itemTys (primAny ()) 0 n
+    else if k == tyVar then
+      let _ = fillFreshTyArray itemTys 0 n in
+      tyUnify r (tyTupleId itemTys)
+    else if k == tyTuple then
+      let existing = arrayGet (tyNode r) 1 in
+      if arrayLength existing != n then rFail ("type error: tuple pattern has " ++ strFromInt n ++ " fields, expected " ++ strFromInt (arrayLength existing))
+      else fillTyArrayFrom itemTys existing 0 n
+    else rFail ("type error: tuple pattern does not match type " ++ tyToString r)
+  in
+  inferPatList pat.items itemTys 0 n env
+
+fillTyArray out val i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out val in
+    fillTyArray out val (i + 1) n
+
+fillFreshTyArray out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (tyFreshVar ()) in
+    fillFreshTyArray out (i + 1) n
+
+fillTyArrayFrom out src i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet src i) in
+    fillTyArrayFrom out src (i + 1) n
+
+inferPatRecord pat expected env =
+  let fields = pat.fields in
+  let n = arrayLength fields in
+  let r = tyResolve expected in
+  let k = tyKind r in
+  if k == tyAny then
+    let _ = inferPatRecordAny fields 0 n env in
+    0
+  else
+    let fmap = mapNew () in
+    let _ = inferPatRecordFresh fields 0 n fmap in
+    let recTy = tyRecordId fmap (if pat.open == 1 then 1 else 0) in
+    let _ = tyUnify expected recTy in
+    inferPatRecordTyped fields 0 n fmap env
+
+inferPatRecordAny fields i n env =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = inferPat f.pat (primAny ()) env in
+    inferPatRecordAny fields (i + 1) n env
+
+inferPatRecordFresh fields i n fmap =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = mapSet fmap f.label (tyFreshVar ()) in
+    inferPatRecordFresh fields (i + 1) n fmap
+
+inferPatRecordTyped fields i n fmap env =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let _ = inferPat f.pat (mapGet fmap f.label 0) env in
+    inferPatRecordTyped fields (i + 1) n fmap env
+
+inferPatCon pat expected env =
+  let ci = arrayGet gCtors pat.cid in
+  let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
+  let args = pat.args in
+  let n = arrayLength args in
+  if n == 0 then tyUnify cty expected
+  else
+    let argTys = arrayNew () in
+    let _ = fillFreshTyArray argTys 0 n in
+    let result = tyFreshVar () in
+    let fnTy = tyArrowChain argTys result 0 in
+    let _ = tyUnify cty fnTy in
+    let _ = tyUnify result expected in
+    inferPatList args argTys 0 n env
+
+inferPatList pats tys i n env =
+  if i >= n then 0
+  else
+    let _ = inferPat (arrayGet pats i) (arrayGet tys i) env in
+    inferPatList pats tys (i + 1) n env
+
+inferExpr e env =
+  let k = e.k in
+  if k == rInt then primInt ()
+  else if k == rString then primString ()
+  else if k == rInterp then inferInterp e.parts env
+  else if k == rVar then envGet env e.id
+  else if k == rTopFn then tyInstantiate (schemeBoxGet e.fn.fiSchemeBox) 0
+  else if k == rTopVal then tyInstantiate (schemeBoxGet e.val.viSchemeBox) 0
+  else if k == rConRef then tyInstantiate (schemeBoxGet e.ctor.ciSchemeBox) 0
+  else if k == rBuiltin then tyInstantiate (builtinScheme e.info) 0
+  else if k == rApp then inferApp e env
+  else if k == rLam then inferLam e env
+  else if k == rLet then inferLet e env
+  else if k == rIf then inferIf e env
+  else if k == rCase then inferCase e env
+  else if k == rRecord then inferRecord e env
+  else if k == rRecordUpdate then inferRecordUpdate e env
+  else if k == rProj then tyProjField (inferExpr e.base env) e.label
+  else if k == rTuple then inferTuple e env
+  else if k == rBinOp then inferBinOp e env
+  else if k == rUnOp then inferUnOp e env
+  else if k == rArg then primAny ()
+  else rFail ("internal: unsupported resolved expression in type checker " ++ strFromInt k)
+
+inferInterp parts env =
+  let _ = inferInterpGo parts 0 (arrayLength parts) env in
+  primString ()
+
+inferInterpGo parts i n env =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then
+      let t = inferExpr p.pv env in
+      tyRequireStringable t
+    else 0 in
+    inferInterpGo parts (i + 1) n env
+
+inferApp e env =
+  let fty = inferExpr e.fn env in
+  inferApplyArgs fty e.args 0 (arrayLength e.args) env
+
+inferApplyArgs fty args i n env =
+  if i >= n then fty
+  else
+    let aty = inferExpr (arrayGet args i) env in
+    let ret = tyApplyType fty aty in
+    inferApplyArgs ret args (i + 1) n env
+
+inferLam e env =
+  let env2 = mapCopy env in
+  let paramIds = e.paramIds in
+  let n = arrayLength paramIds in
+  let tys = arrayNew () in
+  let _ = inferLamParams paramIds tys 0 n env2 in
+  let bodyTy = inferExpr e.body env2 in
+  tyArrowChain tys bodyTy 0
+
+inferLamParams ids tys i n env =
+  if i >= n then 0
+  else
+    let id = arrayGet ids i in
+    let t = tyFreshVar () in
+    let _ = arrayPush tys t in
+    let _ = mapSet env (strFromInt id) t in
+    inferLamParams ids tys (i + 1) n env
+
+inferLet e env =
+  let rhsTy = inferExpr e.rhs env in
+  let env2 = mapCopy env in
+  let _ = mapSet env2 (strFromInt e.id) rhsTy in
+  inferExpr e.body env2
+
+inferIf e env =
+  let cty = inferExpr e.cond env in
+  let _ = tyUnify cty (primBool ()) in
+  let tty = inferExpr e.thenE env in
+  let ety = inferExpr e.elseE env in
+  let _ = tyUnify tty ety in
+  tty
+
+inferCase e env =
+  let scrutTy = inferExpr e.scrut env in
+  let result = tyFreshVar () in
+  let alts = e.alts in
+  let n = arrayLength alts in
+  let _ = inferCaseAlts alts scrutTy result 0 n env in
+  let _ = checkCaseExhaustive alts scrutTy in
+  result
+
+inferCaseAlts alts scrutTy result i n env =
+  if i >= n then 0
+  else
+    let alt = arrayGet alts i in
+    let env2 = mapCopy env in
+    let _ = inferPat alt.rpat scrutTy env2 in
+    let bt = inferExpr alt.rbody env2 in
+    let _ = tyUnify result bt in
+    inferCaseAlts alts scrutTy result (i + 1) n env
+
+inferRecord e env =
+  let fields = e.fields in
+  let fmap = mapNew () in
+  let _ = inferRecordFields fields 0 (arrayLength fields) env fmap in
+  tyRecordId fmap 0
+
+inferRecordFields fields i n env fmap =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let vt = inferExpr f.val env in
+    let _ = mapSet fmap f.label vt in
+    inferRecordFields fields (i + 1) n env fmap
+
+inferRecordUpdate e env =
+  let baseTy = inferExpr e.base env in
+  let fields = e.fields in
+  let _ = inferUpdateFields fields 0 (arrayLength fields) env baseTy in
+  baseTy
+
+inferUpdateFields fields i n env baseTy =
+  if i >= n then 0
+  else
+    let f = arrayGet fields i in
+    let vt = inferExpr f.val env in
+    let _ = constrainUpdateField baseTy f.label vt in
+    inferUpdateFields fields (i + 1) n env baseTy
+
+constrainUpdateField baseTy label vt =
+  let r = tyResolve baseTy in
+  let k = tyKind r in
+  if k == tyAny then 0
+  else if k == tyVar then
+    let fmap = mapNew () in
+    let _ = mapSet fmap label vt in
+    tyUnify r (tyRecordId fmap 1)
+  else if k == tyRecord then
+    let node = tyNode r in
+    let fields = arrayGet node 1 in
+    if mapHas fields label then tyUnify (mapGet fields label 0) vt
+    else if arrayGet node 2 == 1 then
+      let _ = mapSet fields label vt in
+      0
+    else rFail ("type error: unknown record field '" ++ label ++ "' in update")
+  else rFail ("type error: record update requires a record, got " ++ tyToString r)
+
+inferTuple e env =
+  let items = e.items in
+  let out = arrayNew () in
+  let _ = inferTupleItems items 0 (arrayLength items) env out in
+  tyTupleId out
+
+inferTupleItems items i n env out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (inferExpr (arrayGet items i) env) in
+    inferTupleItems items (i + 1) n env out
+
+inferBinOp e env =
+  let op = e.op in
+  let lt = inferExpr e.lhs env in
+  let rt = inferExpr e.rhs env in
+  if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" then
+    let _ = tyUnify lt (primInt ()) in
+    let _ = tyUnify rt (primInt ()) in
+    primInt ()
+  else if op == "++" then
+    let _ = tyUnify lt (primString ()) in
+    let _ = tyUnify rt (primString ()) in
+    primString ()
+  else if op == "&&" || op == "||" then
+    let _ = tyUnify lt (primBool ()) in
+    let _ = tyUnify rt (primBool ()) in
+    primBool ()
+  else if op == "==" || op == "!=" then
+    let _ = tyUnify lt rt in
+    primBool ()
+  else if op == "<" || op == "<=" || op == ">" || op == ">=" then
+    let _ = tyUnify lt rt in
+    let _ = tyRequireOrdered lt in
+    primBool ()
+  else rFail ("unsupported operator '" ++ op ++ "'")
+
+inferUnOp e env =
+  let t = inferExpr e.operand env in
+  let _ = tyUnify t (primInt ()) in
+  primInt ()
+
+-- ---------------- exhaustiveness checking ----------------
+
+tyWildPat () = { k = pWild }
+
+tyUnwrapAs p =
+  if p.k == pAs then tyUnwrapAs p.pat else p
+
+tyPatIsWild p =
+  let q = tyUnwrapAs p in
+  q.k == pWild || q.k == pVar
+
+tyTailTypes types =
+  let out = arrayNew () in
+  let _ = copyArrayRange types 1 (arrayLength types) out in
+  out
+
+tyTailRow row =
+  let out = arrayNew () in
+  let _ = copyArrayRange row 1 (arrayLength row) out in
+  out
+
+tyConcatArrays a b =
+  let out = arrayNew () in
+  let _ = tyPushAll a 0 (arrayLength a) out in
+  let _ = tyPushAll b 0 (arrayLength b) out in
+  out
+
+tyPushAll arr i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (arrayGet arr i) in
+    tyPushAll arr (i + 1) n out
+
+tyWildcardRow n =
+  let out = arrayNew () in
+  let _ = fillTyWildPatArray out 0 n in
+  out
+
+fillTyWildPatArray out i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (tyWildPat ()) in
+    fillTyWildPatArray out (i + 1) n
+
+tyMatrixExhaustive rows types =
+  let ncols = arrayLength types in
+  if ncols == 0 then
+    if arrayLength rows > 0 then 1 else 0
+  else if arrayLength rows == 0 then 0
+  else if tyColumnAllWild rows == 1 then
+    tyExhaustDefault rows types
+  else
+    let t0 = tyResolve (arrayGet types 0) in
+    let k = tyKind t0 in
+    if k == tyRecord then tyExhaustRecord rows types (tyNode t0)
+    else if k == tyTuple then tyExhaustTuple rows types (tyNode t0)
+    else if k == tyCon then
+      let name = arrayGet (tyNode t0) 1 in
+      if mapHas gTyCtors name then tyExhaustCtors rows types t0 (mapGet gTyCtors name 0) 0 (arrayLength (mapGet gTyCtors name 0))
+      else tyExhaustDefault rows types
+    else tyExhaustDefault rows types
+
+tyColumnAllWild rows =
+  tyColumnAllWildGo rows 0 (arrayLength rows)
+
+tyColumnAllWildGo rows i n =
+  if i >= n then 1
+  else
+    let row = arrayGet rows i in
+    if tyPatIsWild (arrayGet row 0) then tyColumnAllWildGo rows (i + 1) n
+    else 0
+
+tyExhaustDefault rows types =
+  let restTypes = tyTailTypes types in
+  let defaultRows = arrayNew () in
+  let _ = tyCollectDefaultRows rows 0 (arrayLength rows) defaultRows in
+  if arrayLength defaultRows == 0 then 0
+  else tyMatrixExhaustive defaultRows restTypes
+
+tyCollectDefaultRows rows i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let _ = if tyPatIsWild (arrayGet row 0) then arrayPush out (tyTailRow row) else 0 in
+    tyCollectDefaultRows rows (i + 1) n out
+
+tyExhaustRecord rows types node =
+  let fields = arrayGet node 1 in
+  let keys = mapKeys fields in
+  let nf = arrayLength keys in
+  let fieldTys = arrayNew () in
+  let _ = tyRecordFieldTypes keys 0 nf fields fieldTys in
+  let newTypes = tyConcatArrays fieldTys (tyTailTypes types) in
+  let newRows = arrayNew () in
+  let _ = tySpecializeRecords rows keys 0 (arrayLength rows) newRows in
+  tyMatrixExhaustive newRows newTypes
+
+tyRecordFieldTypes keys i n fields out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = arrayPush out (mapGet fields k 0) in
+    tyRecordFieldTypes keys (i + 1) n fields out
+
+tySpecializeRecords rows keys i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let nf = arrayLength keys in
+    let sub = arrayNew () in
+    let _ =
+      if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
+      else if p0.k == pRecord then
+        tyRecordSubPats keys 0 nf p0.fields sub
+      else rFail "internal: record pattern expected during exhaustiveness"
+    in
+    let newRow = tyConcatArrays sub (tyTailRow row) in
+    let _ = arrayPush out newRow in
+    tySpecializeRecords rows keys (i + 1) n out
+
+tyRecordSubPats keys i n fields out =
+  if i >= n then 0
+  else
+    let key = arrayGet keys i in
+    let _ = arrayPush out (tyRecordFieldPat fields key 0 (arrayLength fields)) in
+    tyRecordSubPats keys (i + 1) n fields out
+
+tyRecordFieldPat fields label i n =
+  if i >= n then tyWildPat ()
+  else
+    let f = arrayGet fields i in
+    if f.label == label then f.pat
+    else tyRecordFieldPat fields label (i + 1) n
+
+tyExhaustTuple rows types node =
+  let items = arrayGet node 1 in
+  let nf = arrayLength items in
+  let newTypes = tyConcatArrays items (tyTailTypes types) in
+  let newRows = arrayNew () in
+  let _ = tySpecializeTuples rows nf 0 (arrayLength rows) newRows in
+  tyMatrixExhaustive newRows newTypes
+
+tySpecializeTuples rows nf i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let sub = arrayNew () in
+    let _ =
+      if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
+      else if p0.k == pTuple then
+        if arrayLength p0.items != nf then rFail "internal: tuple pattern arity mismatch during exhaustiveness"
+        else tyPushAll p0.items 0 nf sub
+      else rFail "internal: tuple pattern expected during exhaustiveness"
+    in
+    let newRow = tyConcatArrays sub (tyTailRow row) in
+    let _ = arrayPush out newRow in
+    tySpecializeTuples rows nf (i + 1) n out
+
+tySplitArrows ty =
+  let args = arrayNew () in
+  let r = tySplitArrowsGo ty args in
+  { args = args, ret = r }
+
+tySplitArrowsGo ty args =
+  let r = tyResolve ty in
+  if tyKind r == tyFun then
+    let node = tyNode r in
+    let _ = arrayPush args (arrayGet node 1) in
+    tySplitArrowsGo (arrayGet node 2) args
+  else r
+
+tyExhaustCtors rows types t0 ctors i n =
+  if i >= n then 1
+  else
+    let ci = arrayGet ctors i in
+    let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
+    let parts = tySplitArrows cty in
+    let _ = tyUnify parts.ret t0 in
+    let argTys = parts.args in
+    let argc = arrayLength argTys in
+    let newRows = arrayNew () in
+    let _ = tySpecializeCtor rows ci.ciId argc 0 (arrayLength rows) newRows in
+    if arrayLength newRows == 0 then 0
+    else
+      let newTypes = tyConcatArrays argTys (tyTailTypes types) in
+      if tyMatrixExhaustive newRows newTypes == 0 then 0
+      else tyExhaustCtors rows types t0 ctors (i + 1) n
+
+tySpecializeCtor rows cid argc i n out =
+  if i >= n then 0
+  else
+    let row = arrayGet rows i in
+    let p0 = tyUnwrapAs (arrayGet row 0) in
+    let _ =
+      if tyPatIsWild p0 then
+        let sub = tyWildcardRow argc in
+        let newRow = tyConcatArrays sub (tyTailRow row) in
+        arrayPush out newRow
+      else if p0.k == pCon && p0.cid == cid then
+        let newRow = tyConcatArrays p0.args (tyTailRow row) in
+        arrayPush out newRow
+      else 0
+    in
+    tySpecializeCtor rows cid argc (i + 1) n out
+
+checkCaseExhaustive alts scrutTy =
+  let rows = arrayNew () in
+  let _ = caseAltRows alts 0 (arrayLength alts) rows in
+  let types = arrayOf1 scrutTy in
+  if tyMatrixExhaustive rows types == 1 then 0
+  else rFail "type error: non-exhaustive case pattern match"
+
+caseAltRows alts i n rows =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let _ = arrayPush rows (arrayOf1 a.rpat) in
+    caseAltRows alts (i + 1) n rows
+
+checkFunctionExhaustive name cls paramTys =
+  if arrayLength paramTys == 0 then 0
+  else
+    let rows = arrayNew () in
+    let _ = funClauseRows cls 0 (arrayLength cls) rows in
+    if tyMatrixExhaustive rows paramTys == 1 then 0
+    else rFail ("type error: non-exhaustive patterns in function '" ++ name ++ "'")
+
+funClauseRows cls i n rows =
+  if i >= n then 0
+  else
+    let c = arrayGet cls i in
+    let _ = arrayPush rows c.rcPats in
+    funClauseRows cls (i + 1) n rows
+
+-- ---------------- module type checks ----------------
+
+collectModuleSigs decls i n sigs =
+  if i >= n then 0
+  else
+    let d = arrayGet decls i in
+    let _ =
+      if d.k == dSig && d.isAxiom == 0 then
+        if mapHas sigs d.name then rFail ("duplicate type signature for '" ++ d.name ++ "'")
+        else mapSet sigs d.name d.stype
+      else 0
+    in
+    collectModuleSigs decls (i + 1) n sigs
+
+setWrapperScheme wrapper sc =
+  if wrapper.vk == 1 then schemeBoxSet wrapper.vobj.fiSchemeBox sc
+  else schemeBoxSet wrapper.vobj.viSchemeBox sc
+
+attachModuleSchemes info names sigs i n =
+  if i >= n then 0
+  else
+    let name = arrayGet names i in
+    let wrapper = mapGet info.miLocalVal name 0 in
+    let _ =
+      if mapHas sigs name then
+        let varmap = mapNew () in
+        let ty = resolveTyAst (mapGet sigs name 0) varmap in
+        let sc = tyGeneralize ty in
+        setWrapperScheme wrapper sc
+      else setWrapperScheme wrapper (anyScheme ())
+    in
+    attachModuleSchemes info names sigs (i + 1) n
+
+checkModuleBodies info names sigs i n =
+  if i >= n then 0
+  else
+    let name = arrayGet names i in
+    let _ =
+      if mapHas sigs name then
+        let wrapper = mapGet info.miLocalVal name 0 in
+        if wrapper.vk == 1 then checkFuncDef name wrapper.vobj
+        else checkValDef wrapper.vobj
+      else 0
+    in
+    checkModuleBodies info names sigs (i + 1) n
+
+checkValDef vi =
+  let expected = tyInstantiate (schemeBoxGet vi.viSchemeBox) 1 in
+  let actual = inferExpr (arrayGet vi.viExprBox 0) (mapNew ()) in
+  tyUnify actual expected
+
+checkFuncDef name fi =
+  let expected = tyInstantiate (schemeBoxGet fi.fiSchemeBox) 1 in
+  let cls = fi.fiClauses in
+  let n = arrayLength cls in
+  let _ = checkFuncClauses cls expected 0 n in
+  let paramTys = tyArrowArgs expected fi.fiArity in
+  checkFunctionExhaustive name cls paramTys
+
+checkFuncClauses cls expected i n =
+  if i >= n then 0
+  else
+    let clause = arrayGet cls i in
+    let fnTy = inferFuncClause clause in
+    let _ = tyUnify fnTy expected in
+    checkFuncClauses cls expected (i + 1) n
+
+inferFuncClause clause =
+  let env = mapNew () in
+  let rpats = clause.rcPats in
+  let n = arrayLength rpats in
+  let argTys = arrayNew () in
+  let _ = inferClausePats rpats argTys 0 n env in
+  let bodyTy = inferExpr clause.rcBody env in
+  tyArrowChain argTys bodyTy 0
+
+inferClausePats rpats argTys i n env =
+  if i >= n then 0
+  else
+    let t = tyFreshVar () in
+    let _ = arrayPush argTys t in
+    let _ = inferPat (arrayGet rpats i) t env in
+    inferClausePats rpats argTys (i + 1) n env
+
+typeCheckModule ast info =
+  let sigs = mapNew () in
+  let decls = ast.mDecls in
+  let _ = collectModuleSigs decls 0 (arrayLength decls) sigs in
+  let names = mapKeys info.miLocalVal in
+  let _ = attachModuleSchemes info names sigs 0 (arrayLength names) in
+  checkModuleBodies info names sigs 0 (arrayLength names)
+
+-- ---------------------------------------------------------------
 -- Module resolution
 -- ---------------------------------------------------------------
 
 makeValInfo name modName vid =
   let box = arrayNew () in
   let _ = arrayPush box 0 in
-  { viId = vid, viName = name, viModule = modName, viExprBox = box, viCName = "get_" ++ strFromInt vid ++ "_" ++ sanitizeC name }
+  { viId = vid, viName = name, viModule = modName, viExprBox = box, viSchemeBox = arrayNew (), viCName = "get_" ++ strFromInt vid ++ "_" ++ sanitizeC name }
 
 makeFuncInfo name modName arity fid =
-  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
+  { fiId = fid, fiName = name, fiModule = modName, fiArity = arity, fiClauses = arrayNew (), fiSchemeBox = arrayNew (), fiCName = "fn_" ++ strFromInt fid ++ "_" ++ sanitizeC name }
+
+makeTemplateBox () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  a
 
 makeModuleInfo name path =
   { miName = name, miPath = path, miExpVal = mapNew (), miExpCtor = mapNew (), miExpType = mapNew (), miLocalVal = mapNew (), miLocalCtor = mapNew (), miLocalType = mapNew () }
@@ -2446,7 +4063,8 @@ iterateCtorList ctors i n names out =
     iterateCtorList ctors (i + 1) n names out
 
 resolveDataDecl info decl =
-  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew () } in
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = decl.isNewtype, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 0, tiTemplateBox = makeTemplateBox () } in
   let ctors = decl.ctors in
   let n = arrayLength ctors in
   let _ = resolveDataCtors info tinfo ctors 0 n in
@@ -2467,7 +4085,7 @@ resolveDataCtors info tinfo ctors i n =
     let cd = arrayGet ctors i in
     let _ = if mapHas info.miLocalCtor cd.cname then rFail ("duplicate constructor '" ++ cd.cname ++ "'") else 0 in
     let cid = freshCtorId () in
-    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity } in
+    let ci = { ciId = cid, ciName = cd.cname, ciModule = rName (), ciArity = cd.carity, ciTypeName = tinfo.tiCanonical, ciSchemeBox = arrayNew () } in
     let _ = mapSet info.miLocalCtor cd.cname ci in
     let _ = mapSet (rScopeC ()) cd.cname ci in
     let _ = arrayPush gCtors ci in
@@ -2487,7 +4105,8 @@ exportCtorNamesGo info typeName names i n =
     exportCtorNamesGo info typeName names (i + 1) n
 
 resolveRecordDecl info decl =
-  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew () } in
+  let canonical = rName () ++ "." ++ decl.name in
+  let tinfo = { tiName = decl.name, tiModule = rName (), tiKind = 0, tiCtors = arrayNew (), tiFields = arrayNew (), tiParams = decl.params, tiCanonical = canonical, tiIsRecord = 1, tiTemplateBox = makeTemplateBox () } in
   let fields = decl.fields in
   let _ = resolveRecordDeclFields tinfo fields 0 (arrayLength fields) in
   let _ = mapSet info.miLocalType decl.name tinfo in
@@ -2534,10 +4153,12 @@ resolveModule ast =
   let clauseNames = arrayNew () in
   let sigExport = mapNew () in
   let _ = collectLocalDecls decls 0 (arrayLength decls) info clausesMap clauseNames sigExport in
+  let _ = finishLocalTypeDecls info decls in
   let localRaw = mapNew () in
   let localRawNames = arrayNew () in
   let _ = createLocalValues info clauseNames clausesMap sigExport localRaw localRawNames in
   let _ = resolveLocalBodies localRawNames localRaw in
+  let _ = typeCheckModule ast info in
   let _ = mapSet gModulesInfo ast.mName info in
   arrayPush gModules ast
 

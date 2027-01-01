@@ -1,0 +1,9 @@
+data Color(..) : Type where
+  Red : Color
+  Green : Color
+
+main : () -> ()
+main () =
+  let s = case Red of
+    Red => "r"
+  in println s

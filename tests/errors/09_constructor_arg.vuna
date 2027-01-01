@@ -1,0 +1,5 @@
+wrong : Maybe Int
+wrong = Just "x"
+
+main : () -> ()
+main () = println "x"

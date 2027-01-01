@@ -1,0 +1,11 @@
+data Color(..) : Type where
+  Red : Color
+  Green : Color
+  Blue : Color
+
+describe : Color -> String
+describe Red = "red"
+describe Green = "green"
+
+main : () -> ()
+main () = println (describe Red)

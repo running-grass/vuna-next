@@ -1,0 +1,5 @@
+bad : List Int
+bad = [1, "two"]
+
+main : () -> ()
+main () = println "x"
