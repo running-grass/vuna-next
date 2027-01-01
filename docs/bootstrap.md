@@ -7,9 +7,11 @@ Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无
 B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 进行中（已完成前端语法/标准库扩充、
 编译器内部 typed ADT/record 重写与锚点切换，以及 backtick 中缀、`where` 局部绑定、
 字面量扩展和更多标准库组合子）**：
-`bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
-模块加载 / 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap
-子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
+`bootstrap/apps/Main.vuna` 及其 `bootstrap/apps/Compiler/` 下的模块
+（`Ast` / `Util` / `State` / `Lexer` / `Parser`，其余加载/解析/类型检查/代码生成/CLI
+仍在 `Main.vuna`）是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 / 模块加载 /
+名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap 子集
+并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
 已从仓库删除（git 历史保留），当前唯一编译器实现是 `bootstrap/apps/Main.vuna`。
 
 **不使用 `bootstrap.lock`**：自举锚点是提交在 git 的生成 C
@@ -23,9 +25,11 @@ ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 
 ## 目录
 
 ```text
-bootstrap/apps/Main.vuna  自举编译器（Bootstrap 子集；词法/语法/解析/类型与效应检查/代码生成/CLI）
+bootstrap/apps/Main.vuna  自举编译器入口（加载/解析/类型与效应检查/代码生成/CLI）
+bootstrap/apps/Compiler/  编译器子模块：Ast / Util / State / Lexer / Parser
 runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
 prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
+lib/Base/Compat.vuna      短期 Base 兼容层公共 helper（Base.* 重导出）
 examples/                 hello 等示例
 tests/                    测试用例与 tests/run.py（默认构建 seed 并测试）
 seed/c/vuna-seed.c        当前编译器生成的 C（提交进 git，替代 bootstrap.lock）
@@ -491,6 +495,22 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     父类约束、高阶 kind 与 `pure` 字典传递）尚未支持；
   - 正例新增 `tests/cases/29_bench_compat.vuna`（花括号 handler、`newtype =`、
     互递归尾调用、多行调用参数、`Nat` 运行时）。
+- **编译规模优化与源码渐进切分**（第十三阶段）：
+  - Prelude 精简：纯 bench 兼容字符串/列表操作（`strConcatMany`/`substring`/`repeat`/
+    `startsWith`/`endsWith`/`trim`/`split`/`lines`/`unlines`/`join`/`concatMap`/
+    `sortBy`/`mergeSort`/`range`/`MkUnit`/`Hashable`）移至
+    `lib/Base/Compat.vuna`，各 `lib/Base*` 模块通过 `export module Base.Compat`
+    重导出；无 import 旧 bench 需要的 `toInt`/`plus`/`fromIntClamp`/`parseIntOr`/
+    `parseNat` 仍留在 Prelude；
+  - 代码生成可达性裁剪（DCE）：从 `main` 实体出发遍历已解析 IR，只发射可达的顶层
+    函数/值/lambda；动态类型类方法调用会保守标记所有匹配实例方法；编译器生成的 C
+    从 110,466 行/2,678,302 B 降到 104,695 行/2,553,029 B（`fn_*` 1,966 → 1,766）；
+  - 编译器源码渐进切分：新增 `bootstrap/apps/Compiler/{Ast,Util,State,Lexer,Parser}.vuna`，
+    `Main.vuna` 从 8,905 行降至 5,944 行（各模块 165/150/49/613/2,203 行）；
+    后续可继续把 Loader/Resolver/TypeChecker/Codegen 拆出；
+  - `scripts/update-seed.sh` 改为两阶段引导：先由当前 seed 编译当前源码得到 stage
+    编译器，再由 stage 生成 seed1 C 并检查 seed2 固定点，使代码生成行为变更也能
+    正确更新提交的 seed。
 - 仍待补充的前端特性：括号内 `handle` 布局、`case` 分支 guards、完整等式消除/rewrite、
   通用类型层函数定义与归约、完整类型类字典传递/运算符重载/HKT、vuna `vuna.toml`
   跨包解析等（见 B4 已知边界）。
@@ -637,4 +657,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、编译器完整 typed 重写 |
+| B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |

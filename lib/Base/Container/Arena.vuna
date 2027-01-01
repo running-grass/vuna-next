@@ -1,3 +1,4 @@
+export module Base.Compat
 export type Arena s a = Any
 export type NodeId a = Int
 

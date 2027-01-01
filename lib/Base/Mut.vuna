@@ -1,3 +1,4 @@
+export module Base.Compat
 export type Mut a = Any
 
 export new : a -> Mut a

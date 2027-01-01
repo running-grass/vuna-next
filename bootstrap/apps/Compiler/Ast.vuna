@@ -1,0 +1,162 @@
+-- | Compiler AST/type declarations (extracted from Main.vuna).
+
+-- Token kinds (typed ADT; B6 typed front-end rewrite)
+export data TokenKind(..) where
+  TkIdent : TokenKind
+  TkIntLit : TokenKind
+  TkStringLit : TokenKind
+  TkSym : TokenKind
+  TkNewline : TokenKind
+  TkIndent : TokenKind
+  TkDedent : TokenKind
+  TkEof : TokenKind
+  TkCharLit : TokenKind
+  TkFloatLit : TokenKind
+
+export record Token where
+  tk : TokenKind
+  tv : Any
+  tl : Int
+  tc : Int
+
+-- Surface expression kinds (typed ADT)
+export data ExprKind(..) where
+  EInt : ExprKind
+  EString : ExprKind
+  EVar : ExprKind
+  EApp : ExprKind
+  ELam : ExprKind
+  ELet : ExprKind
+  EIf : ExprKind
+  ECase : ExprKind
+  ERecord : ExprKind
+  ERecordUpdate : ExprKind
+  EProj : ExprKind
+  ETuple : ExprKind
+  EUnit : ExprKind
+  EList : ExprKind
+  ECons : ExprKind
+  EBinOp : ExprKind
+  EUnary : ExprKind
+  EHandle : ExprKind
+  ENamedCtor : ExprKind
+  EAnnot : ExprKind
+  EImpossible : ExprKind
+  EHandler : ExprKind
+  EChar : ExprKind
+  EFloat : ExprKind
+
+-- Surface type kinds
+export data SurfaceTypeKind(..) where
+  StName : SurfaceTypeKind
+  StArrow : SurfaceTypeKind
+  StTuple : SurfaceTypeKind
+  StRecord : SurfaceTypeKind
+  StUnit : SurfaceTypeKind
+  StApp : SurfaceTypeKind
+  StRow : SurfaceTypeKind
+  StEffRow : SurfaceTypeKind
+  StSigma : SurfaceTypeKind
+  StEq : SurfaceTypeKind
+
+-- Internal type node kinds (B2 type checker)
+export data InternalTypeKind(..) where
+  TyVar : InternalTypeKind
+  TyCon : InternalTypeKind
+  TyFun : InternalTypeKind
+  TyTuple : InternalTypeKind
+  TyRecord : InternalTypeKind
+  TyAny : InternalTypeKind
+  TyRigid : InternalTypeKind
+  TyRow : InternalTypeKind
+  TyTermCon : InternalTypeKind
+
+-- Effect-operation / handler kinds (typed ADT; mapped to ints at runtime ABI)
+export data HandlerKind(..) where
+  HkFun : HandlerKind
+  HkCtl : HandlerKind
+  HkLinearCtl : HandlerKind
+  HkFinalCtl : HandlerKind
+
+export handlerKindToInt : HandlerKind -> Int
+handlerKindToInt kind =
+  if kind == HkFun then 0
+  else if kind == HkCtl then 1
+  else if kind == HkLinearCtl then 2
+  else 3
+
+-- Pattern kinds
+export data PatternKind(..) where
+  PWild : PatternKind
+  PVar : PatternKind
+  PInt : PatternKind
+  PString : PatternKind
+  PCon : PatternKind
+  PTuple : PatternKind
+  PList : PatternKind
+  PCons : PatternKind
+  PRecord : PatternKind
+  PAs : PatternKind
+  PUnit : PatternKind
+  PNamedCtor : PatternKind
+  PChar : PatternKind
+  PFloat : PatternKind
+
+-- Declaration kinds
+export data DeclKind(..) where
+  DImport : DeclKind
+  DData : DeclKind
+  DRecord : DeclKind
+  DSig : DeclKind
+  DClause : DeclKind
+  DEffect : DeclKind
+  DFixity : DeclKind
+  DClass : DeclKind
+  DInstance : DeclKind
+  DTypeAlias : DeclKind
+
+-- Export entry kinds
+export data ExportKind(..) where
+  EkValue : ExportKind
+  EkCtor : ExportKind
+  EkType : ExportKind
+  EkEffect : ExportKind
+  EkOp : ExportKind
+
+-- Builtin result kinds
+export data BuiltinResultKind(..) where
+  RbInt : BuiltinResultKind
+  RbStr : BuiltinResultKind
+  RbBool : BuiltinResultKind
+  RbUnit : BuiltinResultKind
+  RbAny : BuiltinResultKind
+
+-- Resolved expression kinds
+export data ResolvedKind(..) where
+  RInt : ResolvedKind
+  RString : ResolvedKind
+  RInterp : ResolvedKind
+  RVar : ResolvedKind
+  RTopFn : ResolvedKind
+  RTopVal : ResolvedKind
+  RConRef : ResolvedKind
+  RBuiltin : ResolvedKind
+  RApp : ResolvedKind
+  RLam : ResolvedKind
+  RLet : ResolvedKind
+  RIf : ResolvedKind
+  RCase : ResolvedKind
+  RRecord : ResolvedKind
+  RRecordUpdate : ResolvedKind
+  RProj : ResolvedKind
+  RTuple : ResolvedKind
+  RBinOp : ResolvedKind
+  RUnOp : ResolvedKind
+  RArg : ResolvedKind
+  ROp : ResolvedKind
+  RHandle : ResolvedKind
+  RMethod : ResolvedKind
+  RAnnot : ResolvedKind
+  RImpossible : ResolvedKind
+  RChar : ResolvedKind
+  RFloat : ResolvedKind

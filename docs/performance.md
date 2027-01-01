@@ -45,6 +45,37 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`check
 vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hkt` 的完整
 类型类/运算符重载/HKT 字典支持未实现）。
 
+#### 第十三阶段：helper 分层 + 可达性裁剪（DCE）+ 源码渐进切分
+
+在把纯 bench 兼容字符串/列表 helper 移到 `lib/Base/Compat.vuna`、为 `emit` 加入从
+`main` 出发的可达性裁剪（只生成可达函数/值/lambda）并拆分编译器源码模块后测得
+（同机，3/2 次范围）：
+
+| 场景 | 耗时 | RSS 峰值 |
+|---|---:|---:|
+| `vuna-seed emit-c bootstrap/apps/Main.vuna` | **0.52 s**（0.514–0.529） | **31 MiB**（31,844–32,036 KiB） |
+| 仅 `cc -O2 seed/c/vuna-seed.c runtime/vn_rt.c -lm` | **10.71 s**（10.713–10.719） | **401,408–401,416 KiB**（约 392 MiB） |
+
+规模变化：
+
+| 项 | 第十二阶段 | 第十三阶段 |
+|---|---:|---:|
+| `bootstrap/apps/Main.vuna` | 8,905 行 / 约 320 KiB | 5,944 行 / 约 215 KiB |
+| `bootstrap/apps/Compiler/*.vuna` | - | 5 模块共 3,180 行（Ast 165 / Util 150 / State 49 / Lexer 613 / Parser 2,203） |
+| `prelude/Prelude.vuna` | 514 行 | 343 行 |
+| `lib/Base/Compat.vuna` | - | 171 行 |
+| 生成 C `seed/c/vuna-seed.c` | 110,466 行 / 2,678,302 B | 104,695 行 / 2,553,029 B |
+| 生成 C 中 `static Val fn_*` | 1,966 | 1,766 |
+
+观察：
+
+- Prelude 精简 + DCE 使前端 `emit-c` 的 RSS 从约 40 MiB 降到约 31 MiB，生成 C 行数
+  减少约 5.2%；但 `cc -O2` 耗时仍约 10.7 s（仍受单个 ~10.5 万行 C 翻译单元的优化/寄存器
+  分配支配），因此进一步降低编译墙钟/内存需要后续**生成 C 按粗粒度模块/编译单元切分
+  并行编译**，而不是只靠函数级裁剪。
+- 编译器源码切分后生成 C 的固定点保持一致；`update-seed.sh` 已支持两阶段引导以
+  适应 codegen 输出变化。
+
 观察：
 
 - B5 前端（`emit-c`）自身 RSS 峰值从约 **112 MiB 降到 62 MiB**（约 -44%），因为作用域 drop 会及时释放编译过程中产生的大量临时字符串/数组/记录。

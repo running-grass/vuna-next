@@ -1,3 +1,4 @@
+export module Base.Compat
 export record Queue a where
   queueFront : List a
   queueBack : List a

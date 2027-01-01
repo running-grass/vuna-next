@@ -1,3 +1,4 @@
+export module Base.Compat
 export module Prelude
 
 listNth k xs =

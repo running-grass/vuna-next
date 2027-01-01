@@ -1,0 +1,613 @@
+-- | Lexer (extracted from Main.vuna).
+
+import Apps.Compiler.Ast
+import Apps.Compiler.Util
+
+-- Lexer state slots:
+-- 0 source, 1 i, 2 n, 3 line, 4 col, 5 tokens, 6 indentStack,
+-- 7 indentTop, 8 depth, 9 atLineStart, 10 lineHadToken, 11 filename
+export makeLex () =
+  let a = arrayNew () in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a (arrayNew ()) in
+  let stack = arrayNew () in
+  let _ = arrayEnsureSet stack 0 0 in
+  let _ = arrayPush a stack in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 1 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a "" in
+  a
+
+export gLex = makeLex ()
+
+export lget idx = arrayGet gLex idx
+export lset idx val = arraySet gLex idx val
+
+export lpeek off =
+  let i = lget 1 + off in
+  if i >= lget 2 then -1 else strAt (lget 0) i
+
+export ladvanceOne () =
+  let i = lget 1 in
+  if i < lget 2 then
+    let ch = strAt (lget 0) i in
+    let _ = if ch == 10 then
+      let _ = lset 3 (lget 3 + 1) in
+      lset 4 1
+    else lset 4 (lget 4 + 1) in
+    lset 1 (i + 1)
+  else 0
+
+export ladvanceN k =
+  if k <= 0 then 0
+  else
+    let _ = ladvanceOne () in
+    ladvanceN (k - 1)
+
+export mkToken : TokenKind -> Any -> Int -> Int -> Token
+mkToken kind val line col = { tk = kind, tv = val, tl = line, tc = col }
+
+export lpushTok : TokenKind -> Any -> Int -> Int -> ()
+lpushTok kind val line col =
+  let tokens = lget 5 in
+  arrayPush tokens (mkToken kind val line col)
+
+export isContentTokenKind : TokenKind -> Int
+isContentTokenKind kind =
+  if kind == TkIdent then 1
+  else if kind == TkIntLit then 1
+  else if kind == TkStringLit then 1
+  else if kind == TkCharLit then 1
+  else if kind == TkFloatLit then 1
+  else if kind == TkSym then 1
+  else 0
+
+export lemit : TokenKind -> Any -> Int -> Int -> ()
+lemit kind val line col =
+  let _ = if isContentTokenKind kind == 1 then lset 10 1 else 0 in
+  lpushTok kind val line col
+
+export lindentTopLevel () =
+  arrayGet (lget 6) (lget 7 - 1)
+
+export lindentPush level =
+  let _ = arrayEnsureSet (lget 6) (lget 7) level in
+  lset 7 (lget 7 + 1)
+
+export lindentPop () =
+  lset 7 (lget 7 - 1)
+
+export lpopIndents indent =
+  let top = lget 7 in
+  let topLevel = lindentTopLevel () in
+  if top > 1 && indent < topLevel then
+    let _ = lindentPop () in
+    let _ = lpushTok TkDedent 0 (lget 3) (indent + 1) in
+    lpopIndents indent
+  else if indent != topLevel then
+    fail "inconsistent indentation"
+  else 0
+
+export lapplyIndent indent =
+  if lget 8 != 0 then 0
+  else
+    let topLevel = lindentTopLevel () in
+    if indent > topLevel then
+      let _ = lindentPush indent in
+      lpushTok TkIndent 0 (lget 3) (indent + 1)
+    else if indent < topLevel then
+      lpopIndents indent
+    else 0
+
+export lcountIndent acc =
+  let ch = lpeek 0 in
+  if ch == 32 then
+    let _ = ladvanceOne () in
+    lcountIndent (acc + 1)
+  else if ch == 9 then
+    fail "tabs are not allowed for indentation"
+  else acc
+
+export lskipComment () =
+  let ch = lpeek 0 in
+  if ch == -1 then 0
+  else if ch == 10 then 0
+  else
+    let _ = ladvanceOne () in
+    lskipComment ()
+
+-- Nested block comments {- ... -}; returns 1 if a newline was crossed.
+export lskipBlockComment depth =
+  lskipBlockCommentGo (depth - 1) 0
+
+export lskipBlockCommentGo depth sawNewline =
+  let ch = lpeek 0 in
+  if ch == -1 then fail "unterminated block comment"
+  else if ch == 123 && lpeek 1 == 45 then
+    let _ = ladvanceN 2 in
+    lskipBlockCommentGo (depth + 1) sawNewline
+  else if ch == 45 && lpeek 1 == 125 then
+    let _ = ladvanceN 2 in
+    if depth == 1 then sawNewline
+    else lskipBlockCommentGo (depth - 1) sawNewline
+  else
+    let nextSaw = if ch == 10 then 1 else sawNewline in
+    let _ = ladvanceOne () in
+    lskipBlockCommentGo depth nextSaw
+
+export lhandleLineStart () =
+  let indent = lcountIndent 0 in
+  let ch = lpeek 0 in
+  if ch == -1 then
+    let _ = lset 9 0 in
+    0
+  else if ch == 10 then
+    let _ = ladvanceOne () in
+    lhandleLineStart ()
+  else if ch == 45 && lpeek 1 == 45 then
+    let _ = lskipComment () in
+    let _ = if lpeek 0 == 10 then ladvanceOne () else 0 in
+    lhandleLineStart ()
+  else if ch == 123 && lpeek 1 == 45 then
+    let saw = lskipBlockComment 1 in
+    if saw == 1 then lhandleLineStart ()
+    else
+      let _ = lapplyIndent indent in
+      let _ = lset 9 0 in
+      1
+  else
+    let _ = lapplyIndent indent in
+    let _ = lset 9 0 in
+    1
+
+export lscanIdent line col =
+  let start = lget 1 in
+  let _ = lscanIdentLoop () in
+  let name = strSubstring start (lget 1 - start) (lget 0) in
+  lemit TkIdent name line col
+
+export lscanIdentLoop () =
+  let ch = lpeek 0 in
+  if isIdentChar ch then
+    let _ = ladvanceOne () in
+    lscanIdentLoop ()
+  else 0
+
+export isIdentStart ch = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+export isIdentChar ch = isIdentStart ch || (ch >= 48 && ch <= 57) || ch == 39
+
+export stripUnderscores text =
+  let out = arrayNew () in
+  let _ = stripUnderscoresGo text 0 (strLength text) out in
+  cat out
+
+export stripUnderscoresGo text i n out =
+  if i >= n then 0
+  else
+    let ch = strAt text i in
+    let _ = if ch == 95 then 0 else arrayPush out (strFromCode ch) in
+    stripUnderscoresGo text (i + 1) n out
+
+export isDigitCh ch = ch >= 48 && ch <= 57
+
+export lscanDigitsUnder () =
+  let ch = lpeek 0 in
+  if isDigitCh ch || ch == 95 then
+    let _ = ladvanceOne () in
+    lscanDigitsUnder ()
+  else 0
+
+export lscanIntLoop () =
+  let ch = lpeek 0 in
+  if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 then
+    let _ = ladvanceOne () in
+    lscanIntLoop ()
+  else 0
+
+export lscanExponent () =
+  let ch = lpeek 0 in
+  if ch == 101 || ch == 69 then
+    let _ = ladvanceOne () in
+    let _ = if lpeek 0 == 43 || lpeek 0 == 45 then ladvanceOne () else 0 in
+    let before = lget 1 in
+    let _ = lscanDigitsUnder () in
+    if lget 1 == before then fail "invalid float literal exponent" else 0
+  else 0
+
+export lscanIntLit line col =
+  let start = lget 1 in
+  let c0 = lpeek 0 in
+  let c1 = lpeek 1 in
+  if c0 == 48 && (c1 == 120 || c1 == 88 || c1 == 98 || c1 == 66 || c1 == 111 || c1 == 79) then
+    let _ = lscanIntLoop () in
+    let text = strSubstring start (lget 1 - start) (lget 0) in
+    lemit TkIntLit (parseIntLiteral text) line col
+  else
+    let _ = lscanDigitsUnder () in
+    let isFloat =
+      if lpeek 0 == 46 && lpeek 1 >= 48 && lpeek 1 <= 57 then
+        let _ = ladvanceOne () in
+        let _ = lscanDigitsUnder () in
+        let _ = lscanExponent () in
+        1
+      else if lpeek 0 == 101 || lpeek 0 == 69 then
+        let _ = lscanExponent () in
+        1
+      else 0
+    in
+    let text = strSubstring start (lget 1 - start) (lget 0) in
+    if isFloat == 1 then
+      lemit TkFloatLit (stripUnderscores text) line col
+    else
+      lemit TkIntLit (parseIntLiteral text) line col
+
+export hexDigitVal ch =
+  if ch >= 48 && ch <= 57 then ch - 48
+  else if ch >= 65 && ch <= 70 then ch - 65 + 10
+  else if ch >= 97 && ch <= 102 then ch - 97 + 10
+  else 0 - 1
+
+export digitsVal base text i n acc =
+  if i >= n then acc
+  else
+    let ch = strAt text i in
+    if ch == 95 then digitsVal base text (i + 1) n acc
+    else
+      let d = hexDigitVal ch in
+      if d < 0 || d >= base then fail ("invalid integer literal: " ++ text)
+      else digitsVal base text (i + 1) n (acc * base + d)
+
+export parseIntLiteral text =
+  let n = strLength text in
+  if n >= 2 && strAt text 0 == 48 then
+    let c = strAt text 1 in
+    if c == 120 || c == 88 then digitsVal 16 text 2 n 0
+    else if c == 98 || c == 66 then digitsVal 2 text 2 n 0
+    else if c == 111 || c == 79 then digitsVal 8 text 2 n 0
+    else digitsVal 10 text 0 n 0
+  else digitsVal 10 text 0 n 0
+
+export lscanHexCode count acc =
+  if count <= 0 then acc
+  else
+    let ch = lpeek 0 in
+    let d = hexDigitVal ch in
+    let _ = if d < 0 then fail "invalid hex escape" else 0 in
+    let _ = ladvanceOne () in
+    lscanHexCode (count - 1) (acc * 16 + d)
+
+export utf8FromCode code =
+  if code < 128 then strFromCode code
+  else if code < 2048 then strFromCode (192 + code / 64) ++ strFromCode (128 + code % 64)
+  else strFromCode (224 + code / 4096) ++ strFromCode (128 + (code / 64) % 64) ++ strFromCode (128 + code % 64)
+
+export escapeChar esc =
+  if esc == 110 then "\n"
+  else if esc == 116 then "\t"
+  else if esc == 114 then "\r"
+  else if esc == 98 then strFromCode 8
+  else if esc == 102 then strFromCode 12
+  else if esc == 118 then strFromCode 11
+  else if esc == 97 then strFromCode 7
+  else if esc == 92 then "\\"
+  else if esc == 34 then "\""
+  else if esc == 39 then "'"
+  else if esc == 48 then strFromCode 0
+  else fail ("unsupported escape \\" ++ strFromCode esc)
+
+export lscanStringEscapePiece () =
+  let esc = lpeek 0 in
+  if esc == -1 then fail "unterminated escape"
+  else if esc == 120 then
+    let _ = ladvanceOne () in
+    let code = lscanHexCode 2 0 in
+    strFromCode code
+  else if esc == 117 then
+    let _ = ladvanceOne () in
+    let code = lscanHexCode 4 0 in
+    utf8FromCode code
+  else
+    let _ = ladvanceOne () in
+    escapeChar esc
+
+export escapeCharCode esc =
+  if esc == 110 then 10
+  else if esc == 116 then 9
+  else if esc == 114 then 13
+  else if esc == 98 then 8
+  else if esc == 102 then 12
+  else if esc == 118 then 11
+  else if esc == 97 then 7
+  else if esc == 92 then 92
+  else if esc == 34 then 34
+  else if esc == 39 then 39
+  else if esc == 48 then 0
+  else fail ("unsupported escape \\" ++ strFromCode esc)
+
+export lscanCharLit line col =
+  let _ = ladvanceOne () in
+  let ch = lpeek 0 in
+  let _ = if ch == -1 || ch == 10 || ch == 39 then fail "invalid character literal" else 0 in
+  let code =
+    if ch == 92 then
+      let _ = ladvanceOne () in
+      let esc = lpeek 0 in
+      let _ = if esc == -1 then fail "unterminated character escape" else 0 in
+      if esc == 120 then
+        let _ = ladvanceOne () in
+        lscanHexCode 2 0
+      else if esc == 117 then
+        let _ = ladvanceOne () in
+        lscanHexCode 4 0
+      else
+        let _ = ladvanceOne () in
+        escapeCharCode esc
+    else
+      let _ = ladvanceOne () in
+      ch
+  in
+  let _ = if lpeek 0 != 39 then fail "unterminated character literal" else 0 in
+  let _ = ladvanceOne () in
+  lemit TkCharLit code line col
+
+export lscanString line col =
+  let _ = ladvanceOne () in
+  let parts = arrayNew () in
+  let litParts = arrayNew () in
+  lscanStringLoop line col parts litParts
+
+-- Triple-quoted multiline string: triple quote delimited.
+-- Supports the same escapes and ${expr} interpolation as normal strings.
+export lscanTripleString line col =
+  let _ = ladvanceN 3 in
+  let parts = arrayNew () in
+  let litParts = arrayNew () in
+  lscanTripleStringLoop line col parts litParts
+
+export lscanTripleStringLoop line col parts litParts =
+  let ch = lpeek 0 in
+  if ch == -1 then
+    fail "unterminated triple-quoted string literal"
+  else if ch == 34 && lpeek 1 == 34 && lpeek 2 == 34 then
+    let _ = ladvanceN 3 in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let _ = if arrayLength parts == 0 then
+      arrayPush parts { pk = 0, pv = "" }
+    else 0 in
+    lemit TkStringLit parts line col
+  else if ch == 92 then
+    let _ = ladvanceOne () in
+    let _ = arrayPush litParts (lscanStringEscapePiece ()) in
+    lscanTripleStringLoop line col parts litParts
+  else if ch == 36 && lpeek 1 == 123 then
+    let _ = ladvanceOne () in
+    let _ = ladvanceOne () in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let sub = lscanInterpBody () in
+    let _ = arrayPush parts { pk = 1, pv = sub } in
+    lscanTripleStringLoop line col parts (arrayNew ())
+  else
+    let _ = arrayPush litParts (strFromCode ch) in
+    let _ = ladvanceOne () in
+    lscanTripleStringLoop line col parts litParts
+
+export lscanStringLoop line col parts litParts =
+  let ch = lpeek 0 in
+  if ch == -1 || ch == 10 then
+    fail "unterminated string literal"
+  else if ch == 34 then
+    let _ = ladvanceOne () in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let _ = if arrayLength parts == 0 then
+      arrayPush parts { pk = 0, pv = "" }
+    else 0 in
+    lemit TkStringLit parts line col
+  else if ch == 92 then
+    let _ = ladvanceOne () in
+    let _ = arrayPush litParts (lscanStringEscapePiece ()) in
+    lscanStringLoop line col parts litParts
+  else if ch == 36 && lpeek 1 == 123 then
+    let _ = ladvanceOne () in
+    let _ = ladvanceOne () in
+    let _ = if arrayLength litParts > 0 then
+      arrayPush parts { pk = 0, pv = cat litParts }
+    else 0 in
+    let sub = lscanInterpBody () in
+    let _ = arrayPush parts { pk = 1, pv = sub } in
+    lscanStringLoop line col parts (arrayNew ())
+  else
+    let _ = arrayPush litParts (strFromCode ch) in
+    let _ = ladvanceOne () in
+    lscanStringLoop line col parts litParts
+
+export lscanInterpBody () =
+  let start = lget 1 in
+  let src = lscanInterpGo start 1 0 0 in
+  src
+
+-- depth, inStr, escape are loop arguments; start is captured.
+export lscanInterpGo start depth inStr escape =
+  let ch = lpeek 0 in
+  if ch == -1 then
+    fail "unterminated string interpolation"
+  else if inStr == 1 then
+    if escape == 1 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 0
+    else if ch == 92 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 1
+    else if ch == 34 then
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth 0 0
+    else if ch == 10 then
+      fail "newline in interpolation string"
+    else
+      let _ = ladvanceOne () in
+      lscanInterpGo start depth inStr 0
+  else if ch == 34 then
+    let _ = ladvanceOne () in
+    lscanInterpGo start depth 1 0
+  else if ch == 10 then
+    fail "newline in string interpolation"
+  else if ch == 123 then
+    let _ = ladvanceOne () in
+    lscanInterpGo start (depth + 1) 0 0
+  else if ch == 125 then
+    if depth == 1 then
+      let src = strSubstring start (lget 1 - start) (lget 0) in
+      let _ = ladvanceOne () in
+      src
+    else
+      let _ = ladvanceOne () in
+      lscanInterpGo start (depth - 1) 0 0
+  else
+    let _ = ladvanceOne () in
+    lscanInterpGo start depth 0 0
+
+export makeMultiSyms () =
+  let a = arrayNew () in
+  let _ = arrayPush a "->" in
+  let _ = arrayPush a "=>" in
+  let _ = arrayPush a "==" in
+  let _ = arrayPush a "!=" in
+  let _ = arrayPush a "<=" in
+  let _ = arrayPush a ">=" in
+  let _ = arrayPush a "&&" in
+  let _ = arrayPush a "||" in
+  let _ = arrayPush a "::" in
+  let _ = arrayPush a "++" in
+  let _ = arrayPush a ".." in
+  a
+
+export multiSyms = makeMultiSyms ()
+export singleSyms = "()[]{},:=.|\\+-*/%<>@`"
+
+-- Characters that may form custom symbolic operators.
+export isOperatorChar ch =
+  charInString "!$%&*+-./:<=>?@^|~" ch == 1
+
+export lscanOperatorChars () =
+  if isOperatorChar (lpeek 0) then
+    let _ = ladvanceOne () in
+    lscanOperatorChars ()
+  else 0
+
+export findMultiSym pos =
+  findMultiSymGo multiSyms pos 0 (arrayLength multiSyms)
+
+export findMultiSymGo syms pos i n =
+  if i >= n then ""
+  else
+    let s = arrayGet syms i in
+    if startsWithAt (lget 0) pos s == 1 then s
+    else findMultiSymGo syms pos (i + 1) n
+
+export lscanSymbol line col =
+  let ch = lpeek 0 in
+  if isOperatorChar ch then
+    let start = lget 1 in
+    let _ = lscanOperatorChars () in
+    let sym = strSubstring start (lget 1 - start) (lget 0) in
+    lemit TkSym sym line col
+  else if charInString singleSyms ch == 1 then
+    let _ = ladvanceOne () in
+    let _ = if ch == 40 || ch == 91 || ch == 123 then
+      lset 8 (lget 8 + 1)
+    else if ch == 41 || ch == 93 || ch == 125 then
+      let d = lget 8 - 1 in
+      let _ = if d < 0 then fail "unmatched bracket" else 0 in
+      lset 8 d
+    else 0 in
+    lemit TkSym (strFromCode ch) line col
+  else
+    fail ("unexpected character " ++ strFromCode ch)
+
+export lscanToken () =
+  let line = lget 3 in
+  let col = lget 4 in
+  let ch = lpeek 0 in
+  if isIdentStart ch then lscanIdent line col
+  else if ch >= 48 && ch <= 57 then lscanIntLit line col
+  else if ch == 39 then lscanCharLit line col
+  else if ch == 34 && lpeek 1 == 34 && lpeek 2 == 34 then lscanTripleString line col
+  else if ch == 34 then lscanString line col
+  else lscanSymbol line col
+
+export lpopAllIndents () =
+  if lget 7 > 1 then
+    let _ = lindentPop () in
+    let _ = lpushTok TkDedent 0 (lget 3) (lget 4) in
+    lpopAllIndents ()
+  else 0
+
+export lexFinish () =
+  let _ = if lget 10 == 1 && lget 8 == 0 then
+    let _ = lpushTok TkNewline 0 (lget 3) (lget 4) in
+    lset 10 0
+  else 0 in
+  let _ = lpopAllIndents () in
+  let _ = lpushTok TkEof 0 (lget 3) (lget 4) in
+  lget 5
+
+export lexLoop () =
+  if lget 1 >= lget 2 then lexFinish ()
+  else if lget 9 == 1 then
+    let ok = lhandleLineStart () in
+    if ok == 0 then lexFinish () else lexLoop ()
+  else lexLoopInner ()
+
+export lexLoopInner () =
+  let ch = lpeek 0 in
+  if ch == -1 then lexFinish ()
+  else if ch == 32 || ch == 9 then
+    let _ = ladvanceOne () in
+    lexLoop ()
+  else if ch == 45 && lpeek 1 == 45 then
+    let _ = lskipComment () in
+    lexLoop ()
+  else if ch == 123 && lpeek 1 == 45 then
+    let _ = lskipBlockComment 1 in
+    lexLoop ()
+  else if ch == 10 then
+    let line = lget 3 in
+    let col = lget 4 in
+    let _ = ladvanceOne () in
+    let _ = if lget 8 == 0 && lget 10 == 1 then
+      let _ = lpushTok TkNewline 0 line col in
+      lset 10 0
+    else 0 in
+    let _ = lset 9 1 in
+    lexLoop ()
+  else
+    let _ = lscanToken () in
+    lexLoop ()
+
+export lexSource src fname =
+  let _ = lset 0 src in
+  let _ = lset 1 0 in
+  let _ = lset 2 (strLength src) in
+  let _ = lset 3 1 in
+  let _ = lset 4 1 in
+  let _ = lset 5 (arrayNew ()) in
+  let stack = arrayNew () in
+  let _ = arrayEnsureSet stack 0 0 in
+  let _ = lset 6 stack in
+  let _ = lset 7 1 in
+  let _ = lset 8 0 in
+  let _ = lset 9 1 in
+  let _ = lset 10 0 in
+  let _ = lset 11 fname in
+  lexLoop ()
