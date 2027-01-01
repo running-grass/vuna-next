@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# B1 self-hosting check:
+# Self-hosting check:
 #  1. build seed1 from seed/c/vuna-seed.c
-#  2. seed1 compiles bootstrap source -> seed2, C fixed point with seed1's C
-#  3. run the whole B0 test suite with seed1 and seed2
+#  2. seed1 compiles compiler source -> seed2, check generated C fixed point
+#  3. run the whole test suite with seed1 and seed2
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -12,8 +12,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/vn0-selfhost-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 "$SEED" emit-c bootstrap/apps/Main.vuna -o "$TMP/c1.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
-cc -O2 -std=gnu11 -w -I stage0/runtime \
-  "$TMP/c1.c" stage0/runtime/vn_rt.c -o "$TMP/seed2"
+cc -O2 -std=gnu11 -w -I runtime \
+  "$TMP/c1.c" runtime/vn_rt.c -o "$TMP/seed2"
 "$TMP/seed2" emit-c bootstrap/apps/Main.vuna -o "$TMP/c2.c" \
   --root bootstrap --prelude prelude/Prelude.vuna
 cmp "$TMP/c1.c" "$TMP/c2.c"

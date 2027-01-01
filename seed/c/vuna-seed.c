@@ -32927,7 +32927,7 @@ fn_391_optGet(NULL, (Val[]){vn_t10181, vn_t10182, vn_t10183});
 Val v_2164 = ({
 Val vn_t10184 = v_2159;
 Val vn_t10185 = rt_str_new("runtime", 7);
-Val vn_t10186 = rt_str_new("stage0/runtime", 14);
+Val vn_t10186 = rt_str_new("runtime", 7);
 fn_391_optGet(NULL, (Val[]){vn_t10184, vn_t10185, vn_t10186});
 });
 ({

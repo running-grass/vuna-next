@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Run the Bootstrap vuna test suite."""
+"""Run the Bootstrap vuna test suite with the seed compiler.
+
+By default this builds ``seed/bin/vuna-seed`` from committed
+``seed/c/vuna-seed.c`` (via scripts/build-seed.sh) and runs every case with
+it.  Pass ``--compiler PATH`` to test a specific bootstrap binary (for
+example a freshly self-compiled seed2).
+"""
 from __future__ import annotations
 
 import argparse
@@ -9,28 +15,23 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VN0 = ROOT / "stage0" / "vn0"
 CASES = ROOT / "tests" / "cases"
 PACKAGES = ROOT / "tests" / "packages"
 
 
-def run_case(vuna: Path, expected: Path, extra_args: list[str], label: str,
-             root: Path, compiler: Path | None) -> bool:
+def run_case(compiler: Path, vuna: Path, expected: Path,
+             extra_args: list[str], label: str, root: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="vn0-test-") as td:
         tdp = Path(td)
         exe = tdp / "prog"
         emit_c = tdp / "prog.c"
-        if compiler is None:
-            cmd = [sys.executable, str(VN0), "build", str(vuna), "-o", str(exe),
-                   "--emit-c", str(emit_c)]
-            cwd = tdp
-        else:
-            cmd = [str(compiler), "build", str(vuna.resolve()), "-o", str(exe),
-                   "--emit-c", str(emit_c), "--root", str(root.resolve()),
-                   "--prelude", str(ROOT / "prelude" / "Prelude.vuna"),
-                   "--runtime", str(ROOT / "stage0" / "runtime")]
-            cwd = ROOT
-        build = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        cmd = [
+            str(compiler), "build", str(vuna.resolve()), "-o", str(exe),
+            "--emit-c", str(emit_c), "--root", str(root.resolve()),
+            "--prelude", str(ROOT / "prelude" / "Prelude.vuna"),
+            "--runtime", str(ROOT / "runtime"),
+        ]
+        build = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         if build.returncode != 0:
             print(f"FAIL {label}: build failed")
             print(build.stderr)
@@ -56,10 +57,15 @@ def run_case(vuna: Path, expected: Path, extra_args: list[str], label: str,
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--compiler", default=None,
-                    help="self-hosted seed compiler binary to test "
-                         "(default: stage0 Python compiler)")
+                    help="bootstrap seed compiler binary to test "
+                         "(default: build seed/bin/vuna-seed from seed/c/vuna-seed.c)")
     args = ap.parse_args()
-    compiler = Path(args.compiler).resolve() if args.compiler else None
+    if args.compiler:
+        compiler = Path(args.compiler).resolve()
+    else:
+        subprocess.run([str(ROOT / "scripts" / "build-seed.sh")], check=True)
+        compiler = ROOT / "seed" / "bin" / "vuna-seed"
+
     ok = True
     failed = 0
     total = 0
@@ -68,19 +74,17 @@ def main() -> int:
         args_file = vuna.with_suffix(".args")
         extra = args_file.read_text().split() if args_file.exists() else []
         total += 1
-        if not run_case(vuna, expected, extra, vuna.name, vuna.resolve().parent,
-                        compiler):
+        if not run_case(compiler, vuna, expected, extra, vuna.name,
+                        vuna.resolve().parent):
             ok = False
             failed += 1
-    # Package cases: every tests/packages/<name> with apps/Main.vuna
     for pkg in sorted(p for p in PACKAGES.iterdir() if p.is_dir()):
         entry = pkg / "apps" / "Main.vuna"
         if not entry.is_file():
             continue
         expected = pkg / "expected.out"
         total += 1
-        if not run_case(entry, expected, [], f"package:{pkg.name}", pkg,
-                        compiler):
+        if not run_case(compiler, entry, expected, [], f"package:{pkg.name}", pkg):
             ok = False
             failed += 1
     print(f"\n{total - failed}/{total} passed")
