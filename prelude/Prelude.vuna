@@ -90,3 +90,75 @@ fst (x, _) = x
 
 export snd : (a, b) -> b
 snd (_, y) = y
+
+-- Dependent natural numbers, finite sets and length-indexed vectors.
+
+export data Nat(..) : Type where
+  Zero : Nat
+  Succ : Nat -> Nat
+
+export data Fin(..) : Nat -> Type where
+  FZero : {n : Nat} -> Fin (Succ n)
+  FSucc : {n : Nat} -> Fin n -> Fin (Succ n)
+
+export data Vec(..) : Nat -> Type -> Type where
+  VNil : {a : Type} -> Vec Zero a
+  VCons : {n : Nat} -> {a : Type} -> a -> Vec n a -> Vec (Succ n) a
+
+export natToInt : Nat -> Int
+natToInt Zero = 0
+natToInt (Succ n) = 1 + natToInt n
+
+export addNat : Nat -> Nat -> Nat
+addNat Zero m = m
+addNat (Succ n) m = Succ (addNat n m)
+
+export finToInt : {n : Nat} -> Fin n -> Int
+finToInt FZero = 0
+finToInt (FSucc i) = 1 + finToInt i
+
+export vhead : {n : Nat} -> {a : Type} -> Vec (Succ n) a -> a
+vhead (VCons x xs) = x
+
+export vtail : {n : Nat} -> {a : Type} -> Vec (Succ n) a -> Vec n a
+vtail (VCons x xs) = xs
+
+export vlen : {n : Nat} -> {a : Type} -> Vec n a -> Int
+vlen VNil = 0
+vlen (VCons x xs) = 1 + vlen xs
+
+export vmap : {a : Type} -> {b : Type} -> (a -> b) -> {n : Nat} -> Vec n a -> Vec n b
+vmap f VNil = VNil
+vmap f (VCons x xs) = VCons (f x) (vmap f xs)
+
+export vzipWith : {a : Type} -> {b : Type} -> {c : Type} -> (a -> b -> c) -> {n : Nat} -> Vec n a -> Vec n b -> Vec n c
+vzipWith f VNil VNil = VNil
+vzipWith f (VCons x xs) (VCons y ys) = VCons (f x y) (vzipWith f xs ys)
+
+export vfoldr : {a : Type} -> {b : Type} -> (a -> b -> b) -> b -> {n : Nat} -> Vec n a -> b
+vfoldr _ z VNil = z
+vfoldr f z (VCons x xs) = f x (vfoldr f z xs)
+
+export replicate : (n : Nat) -> {a : Type} -> a -> Vec n a
+replicate Zero _ = VNil
+replicate (Succ n) x = VCons x (replicate n x)
+
+export index : {n : Nat} -> {a : Type} -> Fin n -> Vec n a -> a
+index FZero (VCons x xs) = x
+index (FSucc i) (VCons x xs) = index i xs
+
+export concat : List (List a) -> List a
+concat Nil = Nil
+concat (Cons xs xss) = append xs (concat xss)
+
+export find : (a -> Bool) -> List a -> Maybe a
+find _ Nil = Nothing
+find p (Cons x xs) = if p x then Just x else find p xs
+
+export take : Int -> List a -> List a
+take _ Nil = Nil
+take n (Cons x xs) = if n <= 0 then Nil else Cons x (take (n - 1) xs)
+
+export drop : Int -> List a -> List a
+drop _ Nil = Nil
+drop n (Cons x xs) = if n <= 0 then Cons x xs else drop (n - 1) xs

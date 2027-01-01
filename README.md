@@ -5,13 +5,16 @@
 目标：参考 vuna 当前前端语法，实现 **Koka 式效应系统 + Idris2 式依赖类型 / QTT**，
 最终自举，使用原生 native 后端，无 tracing GC。
 
-当前状态：**B5 线性所有权 + Perceus 风格 RC（无 GC）已完成**。编译器源码在
-`bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），实现 ADT / 记录 / 泛型、
-Koka 式效应行/handler/一次性续延、B4 多重量/依赖 Pi/归纳族/终止检查，以及 B5 运行时
-引用计数与作用域 drop（无 tracing GC）；未标注签名的顶层定义保持动态 `Any`。自举产物
-`seed/c/vuna-seed.c` 提交在 git（不使用 `bootstrap.lock`）。B0 的 Python stage0 已在
-自举完成后从仓库删除（如需查看请翻 git 历史）。详细规范、语法子集、运行时模型、
-B4/B5 性能基线见 [docs/bootstrap.md](docs/bootstrap.md) 与
+当前状态：**B6 第一阶段已完成**（前端语法/标准库扩充、编译器源码 typed ADT 重写、
+锚点切换）。编译器源码在 `bootstrap/apps/Main.vuna`（用 Bootstrap vuna 子集本身编写），
+实现 ADT / 记录 / 泛型、Koka 式效应行/handler/一次性续延、B4 多重量/依赖 Pi/归纳族/
+终止检查、B5 无 tracing GC 的引用计数与作用域 drop；B6 加入嵌套块注释、三引号多行
+字符串、带 `'` 标识符、Prelude 的 `Nat`/`Fin`/`Vec` 依赖类型标准库与跨列索引覆盖检查，
+并将编译器内部 kind 标签改为 typed ADT、token 改为 typed record。未标注签名的顶层
+定义仍保持动态 `Any`（完整 typed 重写与更多前端/标准库特性留待 B6 后续）。自举产物
+`seed/c/vuna-seed.c` 已切换为 B6 编译器生成的 C 固定点（不使用 `bootstrap.lock`）。
+B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 git 历史）。详细规范、
+语法子集、运行时模型、B4/B5 性能基线见 [docs/bootstrap.md](docs/bootstrap.md) 与
 [docs/performance.md](docs/performance.md)。
 
 ## 上手
@@ -53,4 +56,7 @@ docs/               设计与规范文档
   索引覆盖与依赖类型
 - **B5（已完成）**：QTT 线性使用检查延续 + Perceus 风格 owned/borrow 引用计数与
   作用域 drop（无 tracing GC）；前端 RSS 峰值约下降 44%，见 `docs/performance.md`
-- **B6（下一步）**：vuna-next 重写编译器、切换锚点、补全前端语法与标准库
+- **B6（进行中，第一阶段已完成）**：补全前端语法（嵌套块注释 `{- ... -}`、三引号多行
+  字符串 `"""..."""`、`'` 标识符）、扩充 Prelude（`Nat`/`Fin`/`Vec`、列表工具、跨列
+  索引覆盖检查）、用 typed ADT/record 重写编译器内部 kind/token 表示，并切换自举锚点；
+  完整 typed 编译器源码重写、更多前端语法与标准库仍在继续

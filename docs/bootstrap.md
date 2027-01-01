@@ -1,10 +1,11 @@
-# Bootstrap 子集与自举编译器（B1–B5）
+# Bootstrap 子集与自举编译器（B1–B6）
 
 本仓库是 vuna-next 的实验仓库：前端语法沿用 vuna 当前写法，最终目标是
 Koka 式效应系统 + Idris2 式 QTT/依赖类型 + 自举 + 原生后端 + 无 tracing GC。
 
 **B1 已完成自举，B2 已完成基础类型检查，B3 已完成效应系统，B4 已完成 QTT + 依赖类型，
-B5 已完成线性所有权 + Perceus 风格 RC（无 GC）**：
+B5 已完成线性所有权 + Perceus 风格 RC（无 GC），B6 第一阶段已完成前端语法/标准库扩充、
+编译器内部 typed ADT/record 重写与锚点切换**：
 `bootstrap/apps/Main.vuna` 是用 Bootstrap 子集本身写的完整编译器（词法 / 语法 /
 模块加载 / 名字解析 / 类型/效应/QTT 检查 / 引用计数代码生成 / CLI），能编译 Bootstrap
 子集并能编译自身。B0 曾用 Python 写一次性 stage0 引导编译器；B1 自举完成后 stage0
@@ -14,15 +15,16 @@ B5 已完成线性所有权 + Perceus 风格 RC（无 GC）**：
 `seed/c/vuna-seed.c`；每轮迭代用当前 seed 编译器把源码重新生成 C 更新
 `seed/c/`，再由 `cc` 编译得到 seed 二进制。自举固定点在**生成的 C** 上
 （seed1 → seed2 生成 C 逐字节一致），验证见脚本 `scripts/check-selfhost.sh`。
-当前 B1–B5 编译器已实现无 tracing GC 的引用计数回收；剩余较大的工作是用新特性重写
-编译器源码与补齐完整前端/标准库（B6）。
+当前 B1–B6 编译器已实现无 tracing GC 的引用计数回收，并在 B6 开始用新特性（typed
+ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 typed 编译器重写与更多
+前端/标准库特性仍在继续。
 
 ## 目录
 
 ```text
 bootstrap/apps/Main.vuna  自举编译器（Bootstrap 子集；词法/语法/解析/类型与效应检查/代码生成/CLI）
 runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
-prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result 等）
+prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
 examples/                 hello 等示例
 tests/                    测试用例与 tests/run.py（默认构建 seed 并测试）
 seed/c/vuna-seed.c        当前编译器生成的 C（提交进 git，替代 bootstrap.lock）
@@ -88,9 +90,13 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
   不在括号内时，应用/操作符不会跨逻辑行继续；构造子带参数出现在子句参数
   或构造子参数位置时必须加括号（如 `f (Just x) ys`、`f (x :: xs) ys`），
   模式或 `case` 分支里可写 `Just x`。
+- 注释：行注释 `-- ...`；可嵌套块注释 `{- ... {- ... -} ... -}`（跨行会更新位置）。
+- 标识符：字母/下划线开头，可包含数字和 `'`（如 `prime'`）。
 - 表达式：
   - 整数字面量、字符串字面量（转义 `\n \t \r \\ \" \0`）。
-  - 字符串插值 `"a=${expr}b"`：只支持 `String` / `Int`（运行时按值类型转换）。
+  - 三引号多行字符串 `"""..."""`：允许换行；支持同样的转义与 `${expr}` 插值。
+  - 字符串插值 `"a=${expr}b"` / `"""...${expr}..."""`：只支持 `String` / `Int`
+    （运行时按值类型转换）。
   - 变量、构造子、限定名 `Alias.member`；字段投影 `p.field`。
   - 应用：空白并置 `f a b`；支持柯里化、部分应用、函数作为值。
   - 运算符优先级：`||` < `&&` < 比较 `== != < <= > >=` < `::` < `++` < `+ -`
@@ -366,6 +372,49 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   binder 在运行期擦除。
 - 依赖 GCC/Clang 的 `cleanup` 属性与 `ucontext`（`-std=gnu11`）。
 
+## B6 前端语法、标准库与编译器 typed 重写（第一阶段）
+
+### 前端语法补全
+
+- **嵌套块注释**：支持 `{- ... -}`，可嵌套；跨行注释保持行列号正确。未闭合报
+  `unterminated block comment`（负例 `tests/errors/24_unterminated_block_comment.vuna`）。
+- **三引号多行字符串**：`"""..."""` 允许跨行，支持普通字符串的转义与 `${expr}`
+  插值；未闭合报 `unterminated triple-quoted string literal`
+  （负例 `tests/errors/25_unterminated_triple_string.vuna`）。正例见
+  `tests/cases/13_b6_syntax.vuna`。
+- **带 `'` 的标识符**：首字符仍为字母/下划线，后续允许 `'`（如 `prime'`）。
+- 仍待补充的前端特性：自定义运算符、backtick 中缀、`deriving`/class/instance、
+  命名构造子字段、括号内布局块等（见 B4 已知边界）。
+
+### 标准库扩充（`prelude/Prelude.vuna`）
+
+- 依赖类型：`Nat`（`Zero`/`Succ`）、`Fin`（`FZero`/`FSucc`）、
+  `Vec`（`VNil`/`VCons`），以及通过 B4 类型/覆盖/终止检查的：
+  `natToInt`、`addNat`、`finToInt`、`vhead`、`vtail`、`vlen`、`vmap`、
+  `vzipWith`、`vfoldr`、`replicate`、`index`。
+- 列表工具：`concat`、`find`、`take`、`drop`（与已有 `map`/`filter`/`foldl`/
+  `foldr`/`length`/`reverse`/`mem`/`head`/`tail`/`fst`/`snd` 一起隐式导入）。
+- 模块内本地声明仍会遮蔽 Prelude 同名声明（例如 `tests/cases/11_qtt_vec.vuna`
+  自己定义 `Nat`/`Vec` 仍可编译）。
+- 正例 `tests/cases/14_b6_stdlib.vuna` 覆盖上述标准库（包括 `index`/`vzipWith`）。
+- **跨列索引覆盖检查**：穷尽检查为每个构造子分支克隆全部剩余列类型，再统一构造子
+  返回索引与第 0 列；索引约束会传播到后续依赖列（如 `Fin n` 与 `Vec n a` 共享
+  `n`），因此 `index` 与 `vzipWith` 的依赖模式匹配能通过覆盖检查。
+
+### 编译器源码 typed 重写与锚点切换
+
+- `bootstrap/apps/Main.vuna` 内部使用 typed ADT 表示各类 kind 标签：`TokenKind`、
+  `ExprKind`、`SurfaceTypeKind`、`InternalTypeKind`、`PatternKind`、`DeclKind`、
+  `ExportKind`、`BuiltinResultKind`、`ResolvedKind`；token 表示为 `record Token`
+  （`tk : TokenKind`, `tv : Any`, `tl : Int`, `tc : Int`），并给 `mkToken` /
+  `lpushTok` / `isContentTokenKind` / `lemit` 加上类型签名。
+- 这是编译器源码向 typed data/record 重写的第一步；大量 AST 节点仍以动态记录/
+  数组/Map 表示、多数函数仍未签名，后续 B6 继续逐步消除 gradual `Any` 边界。
+- 自举锚点 `seed/c/vuna-seed.c` 已切换到新编译器生成的 C 固定点。由于新覆盖检查
+  允许 Prelude 中的 `index`/`vzipWith`，更新锚点时先用新编译器的前一阶段产物生成
+  完整 C，再由其编译自身验证固定点；之后 `scripts/check-selfhost.sh` 的 C 固定点与
+  seed1/seed2 两轮 41 个测试均通过。
+
 ## 内置原语（builtins）
 
 内置名字在所有模块可见；**必须直接饱和应用**，不能裸作值（需要函数值时包一层
@@ -465,4 +514,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（下一步） | 用 vuna-next 新特性重写编译器源码、切换锚点、补全前端语法与标准库 |
+| B6（进行中，第一阶段已完成） | 前端嵌套块注释/三引号多行字符串/`'` 标识符；Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖；编译器 kind/token typed ADT/record 重写；seed 锚点已切换到新 C 固定点。后续：完整 typed 编译器源码重写、更多前端语法与标准库 |
