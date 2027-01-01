@@ -1379,15 +1379,96 @@ parseCase () =
   let _ = expectKw "case" in
   let scrut = pExprStart () in
   let _ = expectKw "of" in
-  let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
-  let _ = if (pcur ()).tk != TkIndent then perr "expected indented alternatives after 'of'" else 0 in
-  let _ = padvance () in
-  let alts = arrayNew () in
-  let _ = pskipNewlines () in
-  let _ = parseCaseAlts alts in
-  let _ = if (pcur ()).tk != TkDedent then perr "unterminated case expression" else 0 in
-  let _ = padvance () in
-  { k = ECase, scrut = scrut, alts = alts }
+  if (pcur ()).tk == TkNewline || (pcur ()).tk == TkIndent then
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = if (pcur ()).tk != TkIndent then perr "expected indented alternatives after 'of'" else 0 in
+    let _ = padvance () in
+    let alts = arrayNew () in
+    let _ = pskipNewlines () in
+    let _ = parseCaseAlts alts in
+    let _ = if (pcur ()).tk != TkDedent then perr "unterminated case expression" else 0 in
+    let _ = padvance () in
+    { k = ECase, scrut = scrut, alts = alts }
+  else
+    let alts = arrayNew () in
+    let baseCol = (pcur ()).tc in
+    let _ = parseCaseAltsLayout alts baseCol in
+    { k = ECase, scrut = scrut, alts = alts }
+
+parseCaseAltsLayout alts baseCol =
+  let t = pcur () in
+  if t.tk == TkEof || isClosingDelimiter t then 0
+  else if t.tc < baseCol then 0
+  else if t.tc > baseCol then perr "inconsistent indentation in case alternatives"
+  else
+    let pat = parsePat () in
+    let _ = expectSym "=>" in
+    let start = pget 1 in
+    let end = findLayoutExprEnd start baseCol 0 in
+    let body = parseSliceExpr start end in
+    let _ = arrayPush alts { altPat = pat, altBody = body } in
+    let _ = pset 1 end in
+    parseCaseAltsLayout alts baseCol
+
+isClosingDelimiter t =
+  t.tk == TkSym && (t.tv == ")" || t.tv == "]" || t.tv == "}")
+
+-- Find the end of an expression inside a parenthesized layout block using
+-- token line/column info (the lexer suppresses layout tokens inside brackets).
+findLayoutExprEnd start baseCol stopAtIn =
+  let tokens = pget 0 in
+  let n = arrayLength tokens in
+  if start >= n then start
+  else
+    let startLine = (arrayGet tokens start).tl in
+    let depthBox = arrayNew () in
+    let _ = arrayPush depthBox 0 in
+    let letBox = arrayNew () in
+    let _ = arrayPush letBox 0 in
+    findLayoutExprEndGo tokens start start n baseCol startLine stopAtIn depthBox letBox
+
+findLayoutExprEndGo tokens start i n baseCol startLine stopAtIn depthBox letBox =
+  if i >= n then i
+  else
+    let t = arrayGet tokens i in
+    let depth = arrayGet depthBox 0 in
+    if t.tk == TkEof then i
+    else if depth == 0 && isClosingDelimiter t then i
+    else if depth == 0 && i > start && t.tl > startLine && t.tc <= baseCol then i
+    else if depth == 0 && stopAtIn == 1 && t.tk == TkIdent && t.tv == "in" && arrayGet letBox 0 == 0 then i
+    else if depth == 0 && t.tk == TkIdent && t.tv == "let" then
+      let _ = arraySet letBox 0 (arrayGet letBox 0 + 1) in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+    else if depth == 0 && t.tk == TkIdent && t.tv == "in" then
+      let _ = arraySet letBox 0 (arrayGet letBox 0 - 1) in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+    else
+      let nextDepth = updateDelimiterDepth depth t in
+      let _ = arraySet depthBox 0 nextDepth in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+
+updateDelimiterDepth depth t =
+  if t.tk == TkSym && (t.tv == "(" || t.tv == "[" || t.tv == "{") then depth + 1
+  else if t.tk == TkSym && (t.tv == ")" || t.tv == "]" || t.tv == "}") then depth - 1
+  else depth
+
+parseSliceExpr start end =
+  let savedTokens = pget 0 in
+  let savedPos = pget 1 in
+  let savedBroken = pget 2 in
+  let sub = arrayNew () in
+  let _ = copyArrayRange savedTokens start end sub in
+  let eofTok = mkToken TkEof 0 0 0 in
+  let _ = arrayPush sub eofTok in
+  let _ = pset 0 sub in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let e = pExprStart () in
+  let _ = if (pcur ()).tk != TkEof then perr "unexpected trailing tokens in layout expression" else 0 in
+  let _ = pset 0 savedTokens in
+  let _ = pset 1 end in
+  let _ = pset 2 savedBroken in
+  e
 
 parseCaseAlts alts =
   if (pcur ()).tk == TkDedent then 0
@@ -1402,6 +1483,7 @@ parseCaseAlts alts =
     parseCaseAlts alts
 
 parseLet () =
+  let letTok = pcur () in
   let _ = expectKw "let" in
   let bindings = arrayNew () in
   if (pcur ()).tk == TkNewline then
@@ -1415,12 +1497,46 @@ parseLet () =
     let _ = expectKw "in" in
     let body = parseLetBody () in
     { k = ELet, bindings = bindings, body = body }
+  else if (pcur ()).tl > letTok.tl then
+    parseLayoutLet bindings (pcur ()).tc
   else
     let _ = arrayPush bindings (parseLetBinding 0) in
     let _ = pskipNewlines () in
     let _ = expectKw "in" in
     let body = parseLetBody () in
     { k = ELet, bindings = bindings, body = body }
+
+parseLayoutLet bindings baseCol =
+  let _ = parseLayoutLetBindings bindings baseCol in
+  let _ = expectKw "in" in
+  let start = pget 1 in
+  let end = findLayoutExprEnd start baseCol 0 in
+  let body = parseSliceExpr start end in
+  { k = ELet, bindings = bindings, body = body }
+
+parseLayoutLetBindings bindings baseCol =
+  if isKw "in" then 0
+  else
+    let b = parseLayoutLetBinding baseCol in
+    let _ = arrayPush bindings b in
+    parseLayoutLetBindings bindings baseCol
+
+parseLayoutLetBinding baseCol =
+  let pats = arrayNew () in
+  let _ = parseLetBindingPats pats in
+  let _ = expectSym "=" in
+  let start = pget 1 in
+  let end = findLayoutExprEnd start baseCol 1 in
+  let expr = parseSliceExpr start end in
+  if arrayLength pats == 1 then
+    { bpat = arrayGet pats 0, bparams = arrayNew (), bexpr = expr }
+  else if arrayLength pats > 1 then
+    let first = arrayGet pats 0 in
+    let _ = if first.k != PVar then perr "local function binding must have a variable name" else 0 in
+    let params = arrayNew () in
+    let _ = copyArrayRange pats 1 (arrayLength pats) params in
+    { bpat = first, bparams = params, bexpr = expr }
+  else perr "empty let binding"
 
 parseLetBindings bindings =
   if (pcur ()).tk == TkDedent then 0

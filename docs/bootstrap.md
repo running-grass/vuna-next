@@ -127,8 +127,9 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
   效应箭头 `A ->{row} B`。B4 起隐式 binder 在运行时擦除并保留为推导/索引变量，
   显式 binder 名可出现在返回类型（依赖 Pi），多重量进入使用检查；`Type 1` 级别
   解析后忽略（暂不检查宇宙层级）。
-- 注：B1/B2 不支持在括号内使用布局块（例如 `println (case ... of ...)`）；
-  把 `case` / 多行 `if` 绑定到 `let` 再使用即可。
+- 括号内布局块（第七阶段）：`(case ... of ...)` 与 `(let ... in ...)` 可在括号内
+  按缩进跨行书写；解析器用 token 行列信息切分分支/绑定表达式（不依赖硬布局
+  token）；顶层缩进规则不变。
 
 ## B2 类型检查
 
@@ -414,7 +415,9 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `R@{ x = ..., y = ... }` 构造；模式 `C@{ x = p, .. }` / `R@{ x = p, .. }`
     支持部分字段与 `..` 开模式，未给字段补通配；
   - 正例 `tests/cases/22_b6_named_fields.vuna`。
-- 仍待补充的前端特性：括号内布局块等（见 B4 已知边界）。
+- **括号内布局块**（第七阶段）：支持 `println (case x of\n  A => ...\n  B => ...)`、
+  括号内多行 `let ... in ...`；正例 `tests/cases/23_b6_paren_layout.vuna`。
+- 仍待补充的前端特性：括号内 `handle` 布局、完整括号内 `where` 等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 
@@ -552,4 +555,4 @@ python3 tests/run.py --compiler seed/bin/vuna-seed
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
 | B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
-| B6（进行中，已完成六阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造。后续：括号内布局块、impossible/guards/类型标注、effect 参数与一等 handler、Char/Float、类型别名/Sigma/等式/类型层归约 |
+| B6（进行中，已完成七阶段） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块。后续：括号内 `handle` 等跨行细节、impossible/guards/类型标注、effect 参数与一等 handler、Char/Float、类型别名/Sigma/等式/类型层归约 |
