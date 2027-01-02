@@ -1,4 +1,4 @@
-import Compiler.Surface.Syntax
+import Compiler.Core.Syntax
 -- | Pattern-bound identifier collection shared by checking and codegen.
 
 export markIds ids m val =
@@ -18,16 +18,16 @@ export patBoundIds pat =
   out
 
 export patBoundIdsGo pat out =
-  if pat.k == PVar then
+  if pat.k == RPVar then
     arrayPush out pat.id
-  else if pat.k == PAs then
+  else if pat.k == RPAs then
     let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
     patBoundIdsGo pat.pat out
-  else if pat.k == PCon then
+  else if pat.k == RPCon then
     patBoundIdsList pat.args out 0 (arrayLength pat.args)
-  else if pat.k == PTuple then
+  else if pat.k == RPTuple then
     patBoundIdsList pat.items out 0 (arrayLength pat.items)
-  else if pat.k == PRecord then
+  else if pat.k == RPRecord then
     patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields)
   else 0
 

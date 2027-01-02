@@ -1,4 +1,5 @@
 import Compiler.Base.Util
+import Compiler.Surface.Ast
 import Compiler.Surface.Syntax
 -- ---------------------------------------------------------------
 -- Resolver
@@ -151,39 +152,44 @@ export collectMapEntriesGo keys i n src out =
 
 export selectEntries minfo hasItems items =
   let out = arrayNew () in
-  let _ = if hasItems == 0 then collectAllExports minfo out else selectItems minfo items 0 (arrayLength items) out in
+  let _ = if hasItems then selectItems minfo items 0 (arrayLength items) out else collectAllExports minfo out in
   out
+
+export importKindIsName kind =
+  case kind of
+    ImportName => 1
+    _ => 0
 
 export selectItems minfo items i n out =
   if i >= n then 0
   else
-    let it = arrayGet items i in
-    let name = it.iName in
-    let hasT = mapHas minfo.miExpType name in
-    let hasV = mapHas minfo.miExpVal name in
-    let hasC = mapHas minfo.miExpCtor name in
-    let hasE = mapHas minfo.miExpEff name in
-    let hasO = mapHas minfo.miExpOp name in
-    let _ =
-      if hasE && it.iKind == 0 then
-        appendEntry out name (mapGet minfo.miExpEff name 0)
-      else if hasO && it.iKind == 0 then
-        appendEntry out name (mapGet minfo.miExpOp name 0)
-      else if hasT && (it.iKind != 0 || (hasV == 0 && hasC == 0)) then
-        let tent = mapGet minfo.miExpType name 0 in
-        let _ = appendEntry out name tent in
-        if it.iKind == 1 then
-          addTypeAllCtors minfo name tent.eCtors out
-        else if it.iKind == 2 then
-          addTypeListCtors minfo name tent.eCtors it.iList out
-        else 0
-      else if hasV && it.iKind == 0 then
-        appendEntry out name (mapGet minfo.miExpVal name 0)
-      else if hasC && it.iKind == 0 then
-        appendEntry out name (mapGet minfo.miExpCtor name 0)
-      else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ name ++ "'")
-    in
-    selectItems minfo items (i + 1) n out
+    case arrayGet items i of
+      MkImportItem@{ iiName = name, iiKind = kind } =>
+        let isName = importKindIsName kind in
+        let hasT = mapHas minfo.miExpType name in
+        let hasV = mapHas minfo.miExpVal name in
+        let hasC = mapHas minfo.miExpCtor name in
+        let hasE = mapHas minfo.miExpEff name in
+        let hasO = mapHas minfo.miExpOp name in
+        let _ =
+          if hasE && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpEff name 0)
+          else if hasO && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpOp name 0)
+          else if hasT && (isName == 0 || (hasV == 0 && hasC == 0)) then
+            let tent = mapGet minfo.miExpType name 0 in
+            let _ = appendEntry out name tent in
+            case kind of
+              ImportAllCtors => addTypeAllCtors minfo name tent.eCtors out
+              ImportCtorList list => addTypeListCtors minfo name tent.eCtors list out
+              ImportName => 0
+          else if hasV && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpVal name 0)
+          else if hasC && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpCtor name 0)
+          else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ name ++ "'")
+        in
+        selectItems minfo items (i + 1) n out
 
 export addTypeAllCtors minfo typeName ctorNames out =
   let _ = addTypeAllCtorsGo minfo typeName ctorNames 0 (arrayLength ctorNames) out in

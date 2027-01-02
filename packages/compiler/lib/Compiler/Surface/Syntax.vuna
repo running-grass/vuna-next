@@ -13,53 +13,48 @@ export data TokenKind(..) where
   TkCharLit : TokenKind
   TkFloatLit : TokenKind
 
+export data RawStringPart(..) where
+  RawText : String -> RawStringPart
+  RawInterpSource : String -> RawStringPart
+
+export data TokenValue(..) where
+  TvNone : TokenValue
+  TvStr : String -> TokenValue
+  TvInt : Int -> TokenValue
+  TvChar : Int -> TokenValue
+  TvFloat : String -> TokenValue
+  TvParts : Array RawStringPart -> TokenValue
+
 export record Token where
   tk : TokenKind
-  tv : Any
+  tv : TokenValue
   tl : Int
   tc : Int
 
--- Surface expression kinds (typed ADT)
-export data ExprKind(..) where
-  EInt : ExprKind
-  EString : ExprKind
-  EVar : ExprKind
-  EApp : ExprKind
-  ELam : ExprKind
-  ELet : ExprKind
-  EIf : ExprKind
-  ECase : ExprKind
-  ERecord : ExprKind
-  ERecordUpdate : ExprKind
-  EProj : ExprKind
-  ETuple : ExprKind
-  EUnit : ExprKind
-  EList : ExprKind
-  ECons : ExprKind
-  EBinOp : ExprKind
-  EUnary : ExprKind
-  EHandle : ExprKind
-  ENamedCtor : ExprKind
-  EAnnot : ExprKind
-  EImpossible : ExprKind
-  EHandler : ExprKind
-  EChar : ExprKind
-  EFloat : ExprKind
+export tokStr t =
+  case t.tv of
+    TvStr s => s
+    _ => ""
 
--- Surface type kinds
-export data SurfaceTypeKind(..) where
-  StName : SurfaceTypeKind
-  StArrow : SurfaceTypeKind
-  StTuple : SurfaceTypeKind
-  StRecord : SurfaceTypeKind
-  StUnit : SurfaceTypeKind
-  StApp : SurfaceTypeKind
-  StRow : SurfaceTypeKind
-  StEffRow : SurfaceTypeKind
-  StSigma : SurfaceTypeKind
-  StEq : SurfaceTypeKind
-  StQual : SurfaceTypeKind
+export tokInt t =
+  case t.tv of
+    TvInt n => n
+    _ => 0
 
+export tokChar t =
+  case t.tv of
+    TvChar n => n
+    _ => 0
+
+export tokFloat t =
+  case t.tv of
+    TvFloat s => s
+    _ => ""
+
+export tokParts t =
+  case t.tv of
+    TvParts ps => ps
+    _ => arrayNew ()
 
 -- Effect-operation / handler kinds (typed ADT; mapped to ints at runtime ABI)
 export data HandlerKind(..) where
@@ -69,36 +64,6 @@ export data HandlerKind(..) where
   HkFinalCtl : HandlerKind
 
 
--- Pattern kinds
-export data PatternKind(..) where
-  PWild : PatternKind
-  PVar : PatternKind
-  PInt : PatternKind
-  PString : PatternKind
-  PCon : PatternKind
-  PTuple : PatternKind
-  PList : PatternKind
-  PCons : PatternKind
-  PRecord : PatternKind
-  PAs : PatternKind
-  PUnit : PatternKind
-  PNamedCtor : PatternKind
-  PChar : PatternKind
-  PFloat : PatternKind
-
--- Declaration kinds
-export data DeclKind(..) where
-  DImport : DeclKind
-  DData : DeclKind
-  DRecord : DeclKind
-  DSig : DeclKind
-  DClause : DeclKind
-  DEffect : DeclKind
-  DFixity : DeclKind
-  DClass : DeclKind
-  DInstance : DeclKind
-  DTypeAlias : DeclKind
-
 -- Export entry kinds
 export data ExportKind(..) where
   EkValue : ExportKind
@@ -107,10 +72,3 @@ export data ExportKind(..) where
   EkEffect : ExportKind
   EkOp : ExportKind
 
-
--- Counts syntactic arrow arity of a surface type (used by parser/type resolution).
-export arrowChainArity ty =
-  if ty.k == StQual then arrowChainArity ty.body
-  else if ty.k != StArrow then 0
-  else if ty.implicit == 1 then arrowChainArity ty.ret
-  else 1 + arrowChainArity ty.ret

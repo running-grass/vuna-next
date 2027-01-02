@@ -62,21 +62,21 @@ export tyProjField baseTy label =
   else rFail ("type error: field projection '" ++ label ++ "' requires a record, got " ++ tyToString r)
 
 export inferPat pat expected env =
-  if pat.k == PWild then 0
-  else if pat.k == PVar then mapSet env (strFromInt pat.id) expected
-  else if pat.k == PInt then
+  if pat.k == RPWild then 0
+  else if pat.k == RPVar then mapSet env (strFromInt pat.id) expected
+  else if pat.k == RPInt then
     if pat.v == 0 && tyIsConNamed expected "Nat" then 0
     else tyUnify expected (primInt ())
-  else if pat.k == PChar then tyUnify expected (primChar ())
-  else if pat.k == PFloat then tyUnify expected (primFloat ())
-  else if pat.k == PString then tyUnify expected (primString ())
-  else if pat.k == PUnit then tyUnify expected (primUnit ())
-  else if pat.k == PAs then
+  else if pat.k == RPChar then tyUnify expected (primChar ())
+  else if pat.k == RPFloat then tyUnify expected (primFloat ())
+  else if pat.k == RPString then tyUnify expected (primString ())
+  else if pat.k == RPUnit then tyUnify expected (primUnit ())
+  else if pat.k == RPAs then
     let _ = if pat.id >= 0 then mapSet env (strFromInt pat.id) expected else 0 in
     inferPat pat.pat expected env
-  else if pat.k == PTuple then inferPatTuple pat expected env
-  else if pat.k == PRecord then inferPatRecord pat expected env
-  else if pat.k == PCon then inferPatCon pat expected env
+  else if pat.k == RPTuple then inferPatTuple pat expected env
+  else if pat.k == RPRecord then inferPatRecord pat expected env
+  else if pat.k == RPCon then inferPatCon pat expected env
   else rFail ("internal: unsupported pattern in type checker kind " ++ strFromInt pat.k)
 
 export inferPatTuple pat expected env =
@@ -522,8 +522,8 @@ export inferCaseAlts alts scrutTy result i n env outer =
       inferCaseAlts alts scrutTy result (i + 1) n env outer
 
 export patCouldMatch pat expected =
-  let p = if pat.k == PAs then pat.pat else pat in
-  if p.k == PCon then
+  let p = if pat.k == RPAs then pat.pat else pat in
+  if p.k == RPCon then
     let ci = arrayGet gCtors p.cid in
     let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
     let parts = tySplitArrows cty in

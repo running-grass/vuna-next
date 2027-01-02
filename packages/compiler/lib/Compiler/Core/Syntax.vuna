@@ -1,6 +1,24 @@
 export import Compiler.Surface.Syntax
 -- | Core language kinds (internal types, builtin results, resolved expressions).
 
+-- Resolved (core) pattern kinds. Surface patterns live in Compiler.Surface.Ast.
+export data CorePatKind(..) where
+  RPWild : CorePatKind
+  RPVar : CorePatKind
+  RPInt : CorePatKind
+  RPChar : CorePatKind
+  RPFloat : CorePatKind
+  RPString : CorePatKind
+  RPCon : CorePatKind
+  RPTuple : CorePatKind
+  RPList : CorePatKind
+  RPCons : CorePatKind
+  RPRecord : CorePatKind
+  RPAs : CorePatKind
+  RPUnit : CorePatKind
+  RPNamedCtor : CorePatKind
+
+
 
 -- Internal type node kinds (B2 type checker)
 export data InternalTypeKind(..) where

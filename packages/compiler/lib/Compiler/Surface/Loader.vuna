@@ -1,3 +1,4 @@
+import Compiler.Surface.Ast
 import Compiler.Base.Util
 import Compiler.Surface.Parser
 import Compiler.Surface.Syntax
@@ -42,7 +43,7 @@ export loadModule name path =
   else
     let _ = mapSet gVisiting name 1 in
     let ast = parseModule name path in
-    let decls = ast.mDecls in
+    let decls = ast.smDecls in
     let _ = loadImports ast decls 0 (arrayLength decls) in
     let _ = mapRemove gVisiting name in
     let _ = mapSet gLoaded name 1 in
@@ -53,10 +54,11 @@ export loadImports ast decls i n =
   else
     let d = arrayGet decls i in
     let _ =
-      if d.k == DImport then
-        if d.module == "Prelude" && ast.mName == "Prelude" then 0
-        else loadModule d.module (pathForModule d.module)
-      else 0
+      case d of
+        DImport@{ diModule = mname, .. } =>
+          if mname == "Prelude" && ast.smName == "Prelude" then 0
+          else loadModule mname (pathForModule mname)
+        _ => 0
     in
     loadImports ast decls (i + 1) n
 

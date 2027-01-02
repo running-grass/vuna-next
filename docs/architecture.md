@@ -28,8 +28,10 @@ Base <- Surface <- Core <- Codegen <- Apps.Main
 规则由 `scripts/vn.py check-layers` 检查（含模块 import 环检测）：
 
 - `Base.*`：通用数组/Map/字符串 helper、诊断、fresh ID 计数器，不依赖编译器其他层；
-- `Surface.*`：`Syntax` / `Fixity` / `Lexer` / `Parser` / `Loader` / `Toml`；
-  只依赖 Base 和 Surface；`Toml` 提供 `vuna.toml` / `case.toml` 所需的 TOML 子集解析；
+- `Surface.*`：`Syntax` / `Ast` / `Fixity` / `Lexer` / `Parser` / `Loader` / `Toml`；
+  只依赖 Base 和 Surface；`Ast` 提供 typed Surface AST（`SurfaceType` / `Pattern` / `Expr` /
+  `Decl` / `SurfaceModule`），`Syntax` 保留 token 与共享 kind，`Toml` 提供
+  `vuna.toml` / `case.toml` 所需的 TOML 子集解析；
 - `Core.*`：`Syntax`（core IR 标签，重导出共享表面语法标签）、`Tables`、`Builtins`、
   `Types`、`Schemes`、`Effects`、`SurfaceTypes`、`Exhaustiveness`、`Resolve/*`、
   `Infer`、`ModuleCheck`、`ModuleResolve`、`Program`、`Specialize`；只依赖 Base/Surface/Core；

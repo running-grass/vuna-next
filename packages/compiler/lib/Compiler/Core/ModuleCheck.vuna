@@ -1,3 +1,4 @@
+import Compiler.Surface.Ast
 import Compiler.Base.Ids
 import Compiler.Base.Util
 import Compiler.Core.Effects
@@ -18,10 +19,12 @@ export collectModuleSigs decls i n sigs =
   else
     let d = arrayGet decls i in
     let _ =
-      if d.k == DSig && d.isAxiom == 0 then
-        if mapHas sigs d.name then rFail ("duplicate type signature for '" ++ d.name ++ "'")
-        else mapSet sigs d.name d.stype
-      else 0
+      case d of
+        DSig@{ dsName = name, dsType = stype, dsIsAxiom = isAxiom, .. } =>
+          if isAxiom then 0
+          else if mapHas sigs name then rFail ("duplicate type signature for '" ++ name ++ "'")
+          else mapSet sigs name stype
+        _ => 0
     in
     collectModuleSigs decls (i + 1) n sigs
 
@@ -112,19 +115,19 @@ export tcTermVar id =
     v
 
 export patTerm pat =
-  if pat.k == PVar then tcTermVar pat.id
-  else if pat.k == PWild then tyFreshVarFlag 1
-  else if pat.k == PAs then patTerm pat.pat
-  else if pat.k == PInt then tyTermConId "Int" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == PChar then tyTermConId "Char" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == PFloat then tyTermConId "Float" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == PString then tyTermConId "String" (arrayNew ())
-  else if pat.k == PCon then
+  if pat.k == RPVar then tcTermVar pat.id
+  else if pat.k == RPWild then tyFreshVarFlag 1
+  else if pat.k == RPAs then patTerm pat.pat
+  else if pat.k == RPInt then tyTermConId "Int" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+  else if pat.k == RPChar then tyTermConId "Char" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+  else if pat.k == RPFloat then tyTermConId "Float" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+  else if pat.k == RPString then tyTermConId "String" (arrayNew ())
+  else if pat.k == RPCon then
     let ci = arrayGet gCtors pat.cid in
     let args = arrayNew () in
     let _ = patTermList pat.args 0 (arrayLength pat.args) args in
     tyTermConId (ctorCanonical ci) args
-  else if pat.k == PTuple then
+  else if pat.k == RPTuple then
     let args = arrayNew () in
     let _ = patTermList pat.items 0 (arrayLength pat.items) args in
     tyTermConId "Tuple" args
@@ -137,19 +140,19 @@ export patTermList arr i n out =
     patTermList arr (i + 1) n out
 
 export collectStrictPatVars pat out =
-  if pat.k == PAs then
+  if pat.k == RPAs then
     let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
     collectStrictPatVars pat.pat out
-  else if pat.k == PCon then
+  else if pat.k == RPCon then
     let _ = patBoundIdsList pat.args out 0 (arrayLength pat.args) in
     0
-  else if pat.k == PTuple then
+  else if pat.k == RPTuple then
     let _ = patBoundIdsList pat.items out 0 (arrayLength pat.items) in
     0
-  else if pat.k == PRecord then
+  else if pat.k == RPRecord then
     let _ = patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields) in
     0
-  else if pat.k == PList then
+  else if pat.k == RPList then
     let _ = patBoundIdsList pat.items out 0 (arrayLength pat.items) in
     0
   else 0
@@ -541,7 +544,7 @@ export checkClauseMultiplicities clause rpats mults i n =
         let _ = patBoundIdsGo pat ids in
         checkErasedVars ids clause.rcBody 0 (arrayLength ids)
       else if mult == 1 then
-        if pat.k != PVar then rFail "linear parameter pattern must be a variable"
+        if pat.k != RPVar then rFail "linear parameter pattern must be a variable"
         else
           let count = countIdUsesExpr pat.id clause.rcBody in
           if count == 1 then 0
@@ -560,7 +563,7 @@ export checkErasedVars ids body i n =
 
 export typeCheckModule ast info =
   let sigs = mapNew () in
-  let decls = ast.mDecls in
+  let decls = ast.smDecls in
   let _ = collectModuleSigs decls 0 (arrayLength decls) sigs in
   let names = mapKeys info.miLocalVal in
   let _ = attachModuleSchemes info names sigs 0 (arrayLength names) in

@@ -7,14 +7,14 @@ import Compiler.Core.Types
 import Compiler.Surface.Syntax
 -- ---------------- exhaustiveness checking ----------------
 
-export tyWildPat () = { k = PWild }
+export tyWildPat () = { k = RPWild }
 
 export tyUnwrapAs p =
-  if p.k == PAs then tyUnwrapAs p.pat else p
+  if p.k == RPAs then tyUnwrapAs p.pat else p
 
 export tyPatIsWild p =
   let q = tyUnwrapAs p in
-  q.k == PWild || q.k == PVar
+  q.k == RPWild || q.k == RPVar
 
 export tyTailTypes types =
   let out = arrayNew () in
@@ -118,7 +118,7 @@ export tySpecializeRecords rows keys i n out =
     let sub = arrayNew () in
     let _ =
       if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
-      else if p0.k == PRecord then
+      else if p0.k == RPRecord then
         tyRecordSubPats keys 0 nf p0.fields sub
       else rFail "internal: record pattern expected during exhaustiveness"
     in
@@ -156,7 +156,7 @@ export tySpecializeTuples rows nf i n out =
     let sub = arrayNew () in
     let _ =
       if tyPatIsWild p0 then fillTyWildPatArray sub 0 nf
-      else if p0.k == PTuple then
+      else if p0.k == RPTuple then
         if arrayLength p0.items != nf then rFail "internal: tuple pattern arity mismatch during exhaustiveness"
         else tyPushAll p0.items 0 nf sub
       else rFail "internal: tuple pattern expected during exhaustiveness"
@@ -250,10 +250,10 @@ export tySpecializeCtor rows cid argc i n out =
         let sub = tyWildcardRow argc in
         let newRow = tyConcatArrays sub (tyTailRow row) in
         arrayPush out newRow
-      else if p0.k == PCon && p0.cid == cid then
+      else if p0.k == RPCon && p0.cid == cid then
         let newRow = tyConcatArrays p0.args (tyTailRow row) in
         arrayPush out newRow
-      else if p0.k == PInt && p0.v == 0 && cid == findCtorIdByName "Zero" then
+      else if p0.k == RPInt && p0.v == 0 && cid == findCtorIdByName "Zero" then
         let newRow = tyTailRow row in
         arrayPush out newRow
       else 0
