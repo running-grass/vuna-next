@@ -1,0 +1,6 @@
+[case]
+name = "error_packages/08_dup_alias"
+executor = "check-error"
+entry = "apps/Main.vuna"
+expected = "expected.err"
+timeout = 30

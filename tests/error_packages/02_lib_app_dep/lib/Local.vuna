@@ -1,0 +1,3 @@
+import qualified App.Dep as AD
+export val : Int
+val = AD.value

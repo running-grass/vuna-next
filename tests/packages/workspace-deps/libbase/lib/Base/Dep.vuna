@@ -1,0 +1,5 @@
+export label : String
+label = "base"
+
+export answer : Int
+answer = 42

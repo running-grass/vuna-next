@@ -3,6 +3,7 @@ import Compiler.Codegen.Program
 import Compiler.Codegen.Split
 import Compiler.Core.Program
 import Compiler.Surface.Loader
+import Compiler.Surface.Manifest
 import Compiler.Tool.Test.Engine
 -- ---------------------------------------------------------------
 -- CLI
@@ -145,10 +146,36 @@ export doBuildSplit opts entry outPath root prelude runtime cc runtimeObj =
   if rc != 0 then fail ("cc failed with exit code " ++ strFromInt rc)
   else 0
 
+export resolveProjectRoot opts target =
+  let explicit = optGet opts "root" "" in
+  if explicit != "" then explicit
+  else
+    let absTarget = pathAbsNorm target in
+    if fileExists (absTarget ++ "/vuna.toml") then absTarget
+    else
+      let found = findPackageRoot absTarget in
+      if found == "" then "." else found
+
+export findPreludeUp dir =
+  let p = dir ++ "/prelude/Prelude.vuna" in
+  if fileExists p then p
+  else if dir == "/" then ""
+  else findPreludeUp (pathDirName dir)
+
+export resolvePrelude opts root =
+  let explicit = optGet opts "prelude" "" in
+  if explicit != "" then explicit
+  else
+    let local = pathAbsNorm root ++ "/prelude/Prelude.vuna" in
+    if fileExists local then local
+    else
+      let up = findPreludeUp (pathAbsNorm root) in
+      if up != "" then up else "prelude/Prelude.vuna"
+
 export doBuild opts entry =
   let outPath = optGet opts "out" "a.out" in
-  let root = optGet opts "root" "." in
-  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let root = resolveProjectRoot opts entry in
+  let prelude = resolvePrelude opts root in
   let runtime = optGet opts "runtime" "runtime" in
   let cc = optGet opts "cc" "cc" in
   let runtimeObj = optGet opts "runtimeObj" "" in
@@ -167,8 +194,8 @@ export doBuild opts entry =
     else 0
 
 export doEmitC opts entry =
-  let root = optGet opts "root" "." in
-  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
+  let root = resolveProjectRoot opts entry in
+  let prelude = resolvePrelude opts root in
   let outPath = optGet opts "emitC" (optGet opts "out" "") in
   if outPath == "" then
     let _ = setSplitN 0 in
@@ -299,7 +326,7 @@ export findVunaFiles dirAbs =
 
 export loadCheckTarget root preludeAbs file fallback =
   let name = moduleNameForTarget root preludeAbs file fallback in
-  loadModule name file
+  loadExplicitModule root name file
 
 export loadCheckFiles root preludeAbs files i n =
   if i >= n then 0
@@ -315,24 +342,49 @@ export checkDirectory root preludeAbs dirAbs =
   let _ = loadCheckFiles root preludeAbs files 0 n in
   n
 
+export selfCompilerPath () =
+  let tmp = "/tmp/vuna-self-" ++ strFromInt (now) in
+  let rc = system ("readlink -f /proc/$PPID/exe > " ++ shellQuote tmp) in
+  let p = if fileExists tmp then firstLine (readFile tmp) else "" in
+  let _ = if fileExists tmp then removeFile tmp else 0 in
+  if rc != 0 || p == "" then fail "check: cannot determine compiler executable" else p
+
+export checkWorkspaceMembers self prelude dirs i n =
+  if i >= n then 0
+  else
+    let dir = arrayGet dirs i in
+    let cmd = shellQuote self ++ " check " ++ shellQuote dir ++ " --root " ++ shellQuote dir ++ " --prelude " ++ shellQuote prelude in
+    let rc = system cmd in
+    let _ = if rc != 0 then exit rc else 0 in
+    checkWorkspaceMembers self prelude dirs (i + 1) n
+
 export doCheck opts path =
-  let root = optGet opts "root" "." in
-  let prelude = optGet opts "prelude" "prelude/Prelude.vuna" in
-  let preludeAbs = absNormPath prelude in
-  let _ = setProjectPaths root prelude "__Check" in
-  let _ = loadModule "Prelude" prelude in
-  let targets =
-    if system ("test -d " ++ shellQuote path) == 0 then
-      checkDirectory root preludeAbs (absNormPath path)
-    else if system ("test -f " ++ shellQuote path) == 0 then
-      let _ = loadCheckTarget root preludeAbs path "__Check0" in
-      1
-    else
-      fail ("check: no such file or directory: " ++ path)
-  in
-  let _ = resolveAllModules 0 (arrayLength gLoadOrder) in
-  let _ = println ("check ok: " ++ strFromInt targets ++ " file(s), " ++ strFromInt (arrayLength gLoadOrder) ++ " module(s)") in
-  0
+  let absPath = absNormPath path in
+  let wsFile = absPath ++ "/vuna.toml" in
+  let isWs = fileExists wsFile && manifestIsWorkspace wsFile in
+  if isWs then
+    let wsDirs = validateWorkspace wsFile in
+    let prelude = absNormPath (resolvePrelude opts absPath) in
+    let self = selfCompilerPath () in
+    checkWorkspaceMembers self prelude wsDirs 0 (arrayLength wsDirs)
+  else
+    let root = resolveProjectRoot opts path in
+    let prelude = resolvePrelude opts root in
+    let preludeAbs = absNormPath prelude in
+    let _ = setProjectPaths root prelude "__Check" in
+    let _ = loadPrelude root prelude in
+    let targets =
+      if system ("test -d " ++ shellQuote path) == 0 then
+        checkDirectory root preludeAbs (absNormPath path)
+      else if system ("test -f " ++ shellQuote path) == 0 then
+        let _ = loadCheckTarget root preludeAbs path "__Check0" in
+        1
+      else
+        fail ("check: no such file or directory: " ++ path)
+    in
+    let _ = resolveAllModules 0 (arrayLength gLoadOrder) in
+    let _ = println ("check ok: " ++ strFromInt targets ++ " file(s), " ++ strFromInt (arrayLength gLoadOrder) ++ " module(s)") in
+    0
 
 export shellArgsFrom i n =
   let out = arrayNew () in

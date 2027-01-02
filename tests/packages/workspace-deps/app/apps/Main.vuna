@@ -1,0 +1,8 @@
+import qualified Base.Dep as BD
+import qualified App.Dep as AD
+import Priority
+import Local
+
+main : () ->{io} ()
+main () =
+  println (BD.label ++ "," ++ AD.label ++ "," ++ Priority.which ++ "," ++ strFromInt Local.localVal)

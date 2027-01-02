@@ -1,0 +1,3 @@
+import qualified Leaf.LeafVal as LV
+main : () ->{io} ()
+main () = println (strFromInt LV.value)

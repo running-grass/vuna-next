@@ -1,0 +1,3 @@
+import Shared
+main : () ->{io} ()
+main () = println Shared.label

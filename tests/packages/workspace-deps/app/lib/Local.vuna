@@ -1,0 +1,2 @@
+export localVal : Int
+localVal = 7

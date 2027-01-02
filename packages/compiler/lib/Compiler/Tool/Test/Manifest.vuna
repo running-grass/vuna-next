@@ -315,10 +315,13 @@ export expandMember md member =
   let argsFile =
     if md.tmArgsFile == "" then "" else replaceCaseName md.tmArgsFile member
   in
+  let root =
+    if md.tmRoot == "" then "" else replaceCaseName md.tmRoot member
+  in
   let caseName = md.tmName ++ "/" ++ member in
   let line = md.tmLine in
   let executor = overrideExecutor md member in
-  TestManifest md.tmDir caseName executor entry expected (arrayNew ()) argsFile md.tmTimeout md.tmRoot md.tmOverrides False line
+  TestManifest md.tmDir caseName executor entry expected (arrayNew ()) argsFile md.tmTimeout root md.tmOverrides False line
 
 export splitWhitespace text =
   let out = arrayNew () in

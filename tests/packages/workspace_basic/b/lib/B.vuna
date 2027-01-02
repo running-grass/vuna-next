@@ -1,0 +1,2 @@
+export bval : Int
+bval = 2

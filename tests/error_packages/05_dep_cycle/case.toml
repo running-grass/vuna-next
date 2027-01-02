@@ -1,0 +1,6 @@
+[case]
+name = "error_packages/05_dep_cycle"
+executor = "check-error"
+entry = "apps/Main.vuna"
+expected = "expected.err"
+timeout = 30

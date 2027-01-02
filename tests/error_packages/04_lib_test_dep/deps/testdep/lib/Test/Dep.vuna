@@ -1,0 +1,2 @@
+export value : Int
+value = 5

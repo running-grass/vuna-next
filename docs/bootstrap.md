@@ -26,10 +26,10 @@ ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 
 
 ```text
 packages/compiler/            自举编译器包
-  vuna.toml                  包清单（当前 [package] name = "compiler"）
+  vuna.toml                  包清单（[package] / [workspace] / 本地 path 依赖）
   apps/Main.vuna             编译器入口 / CLI（Apps.Main）
   lib/Compiler/Base/         通用工具 / 诊断 / fresh ID 计数
-  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader / Toml
+  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader / Manifest / Toml
   lib/Compiler/Core/         core IR / Types / Effects / Resolve / Infer / ModuleCheck / ModuleResolve / Program / Specialize
   lib/Compiler/Codegen/      Dce / FreeVars / Lambdas / Emit / Program / Split / Common
   lib/Compiler/Tool/Test/    case.toml manifest / 发现 / 执行 / 报告
@@ -66,7 +66,15 @@ B2 解析完整类型签名 / 构造子类型 / 记录字段类型，并在 reso
 ## 模块与导入
 
 - 不写 `module` 声明；模块名由路径推导：`lib/X/Y.vuna` → `X.Y`，
-  `apps/Main.vuna` → `Apps.Main`。包根为最近的含 `vuna.toml` 的祖先目录。
+  `apps/Main.vuna` → `Apps.Main`。包根为最近的含 `[package]` 的 `vuna.toml` 祖先目录；
+  未传 `--root` 时 CLI 会自动向上发现包根（显式 `--root` 优先）。
+- 包清单支持 `[dependencies]` / `[app-dependencies]` / `[test-dependencies]` 三组本地
+  path 依赖（`name = { path = "..." }` 或 `[dependencies.name] path = "..."`）。
+  `lib/` 模块只能使用 `[dependencies]`；`apps/` 追加 `[app-dependencies]`；`tests/` 追加
+  `[test-dependencies]`。同包内模块解析优先级为 `tests/ > apps/ > lib/`，可见范围按上下文限定；
+  依赖只暴露 `lib/` 模块、只允许直接依赖；缺失路径、依赖环、同名模块歧义均报错。
+- `[workspace] members = [...]` 声明成员包；`vuna check <workspace 根>` 会先校验成员
+  （目录存在、包清单合法、包名唯一）再逐成员独立执行 check。
 - `import Mod` 引入模块导出的值/构造子/类型，同时注册模块名末段限定符。
 - `import qualified Mod as Alias` 只注册限定符 `Alias`，不引入未限定名字。
 - `import Mod as Alias` 两者都注册。
@@ -557,8 +565,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     多态尚未实现；单态化在实例/调用点很多时会增大生成 C 体积（后续可接字典传递或
     静态字典去虚化）。
 - 仍待补充的前端特性：括号内 `handle` 布局、`case` 分支 guards、完整等式消除/rewrite、
-  通用类型层函数定义与归约、多参数类型类/条件实例/字典传递、vuna `vuna.toml`
-  跨包解析等（见 B4 已知边界）。
+  通用类型层函数定义与归约、多参数类型类/条件实例/字典传递等（见 B4 已知边界）。
 
 ### 标准库扩充（`prelude/Prelude.vuna`）
 

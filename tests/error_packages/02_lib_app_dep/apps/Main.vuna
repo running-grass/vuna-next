@@ -1,0 +1,3 @@
+import Local
+main : () ->{io} ()
+main () = println (strFromInt Local.val)

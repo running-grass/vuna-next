@@ -1,0 +1,3 @@
+import qualified Test.Dep as TD
+main : () ->{io} ()
+main () = println (strFromInt TD.value)

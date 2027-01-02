@@ -1,0 +1,2 @@
+export appLocal : String
+appLocal = "applocal"

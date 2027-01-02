@@ -1,0 +1,6 @@
+[case]
+name = "test_deps"
+executor = "package"
+entry = "tests/Main.vuna"
+expected = "expected.out"
+timeout = 30

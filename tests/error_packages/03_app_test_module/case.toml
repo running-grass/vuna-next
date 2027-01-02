@@ -1,0 +1,6 @@
+[case]
+name = "error_packages/03_app_test_module"
+executor = "check-error"
+entry = "apps/Main.vuna"
+expected = "expected.err"
+timeout = 30

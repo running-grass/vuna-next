@@ -1,0 +1,3 @@
+import Hidden
+main : () ->{io} ()
+main () = println Hidden.secret

@@ -1,0 +1,2 @@
+export libLocal : String
+libLocal = "liblocal"

@@ -181,3 +181,84 @@ export isLowerIdent s =
 export startsUpperIdent s =
   let c = strAt s 0 in
   if c >= 65 && c <= 90 then 1 else 0
+
+-- ---------------------------------------------------------------
+-- Filesystem path helpers (lexical, no filesystem access)
+-- ---------------------------------------------------------------
+
+export pathIsAbs p =
+  strLength p > 0 && strAt p 0 == 47
+
+export pathSplitChar s sep =
+  let out = arrayNew () in
+  let _ = pathSplitCharGo s sep 0 0 (strLength s) out in
+  out
+
+export pathSplitCharGo s sep start i n out =
+  if i >= n then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) s) else 0 in
+    0
+  else if strAt s i == sep then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) s) else 0 in
+    pathSplitCharGo s sep (i + 1) (i + 1) n out
+  else
+    pathSplitCharGo s sep start (i + 1) n out
+
+export pathAbsNorm p =
+  let cwd = getEnv "PWD" in
+  let base = if strLength cwd == 0 then "." else cwd in
+  let full = if pathIsAbs p then p else base ++ "/" ++ p in
+  let segs = pathSplitChar full 47 in
+  let stack = arrayNew () in
+  let depth = pathNormSegs segs stack 0 (arrayLength segs) 0 in
+  let out = arrayNew () in
+  let _ = arrayPush out "/" in
+  let _ = pathNormJoin stack 0 depth out in
+  cat out
+
+export pathNormSegs segs stack i n depth =
+  if i >= n then depth
+  else
+    let seg = arrayGet segs i in
+    if seg == "" || seg == "." then
+      pathNormSegs segs stack (i + 1) n depth
+    else if seg == ".." then
+      pathNormSegs segs stack (i + 1) n (if depth > 0 then depth - 1 else 0)
+    else
+      let _ = if depth < arrayLength stack then arraySet stack depth seg else arrayPush stack seg in
+      pathNormSegs segs stack (i + 1) n (depth + 1)
+
+export pathNormJoin stack i depth out =
+  if i >= depth then 0
+  else
+    let _ = if i > 0 then arrayPush out "/" else 0 in
+    let _ = arrayPush out (arrayGet stack i) in
+    pathNormJoin stack (i + 1) depth out
+
+export pathJoin dir rel =
+  if pathIsAbs rel then pathAbsNorm rel
+  else if dir == "" || dir == "." then pathAbsNorm rel
+  else pathAbsNorm (dir ++ "/" ++ rel)
+
+export pathDirName p =
+  let norm = pathAbsNorm p in
+  let n = strLength norm in
+  let idx = pathLastSlash norm 0 n (-1) in
+  if idx < 0 then "." else if idx == 0 then "/" else strSubstring 0 idx norm
+
+export pathLastSlash s i n last =
+  if i >= n then last
+  else if strAt s i == 47 then pathLastSlash s (i + 1) n i
+  else pathLastSlash s (i + 1) n last
+
+export pathRelTo root file =
+  let r = pathAbsNorm root in
+  let f = pathAbsNorm file in
+  let prefix = if r == "/" then "/" else r ++ "/" in
+  if f == r then ""
+  else if stringStartsWith f prefix == 1 then
+    strSubstring (strLength prefix) (strLength f - strLength prefix) f
+  else f
+
+export pathExistsFile p =
+  fileExists p

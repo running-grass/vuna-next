@@ -1,0 +1,10 @@
+import qualified Base.Dep as BD
+import qualified App.Dep as AD
+import qualified Test.Dep as TD
+import Priority
+import AppLocal
+import LibLocal
+
+main : () ->{io} ()
+main () =
+  println (BD.label ++ "," ++ AD.label ++ "," ++ TD.label ++ "," ++ Priority.which ++ "," ++ AppLocal.appLocal ++ "," ++ LibLocal.libLocal)

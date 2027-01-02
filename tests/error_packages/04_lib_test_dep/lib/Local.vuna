@@ -1,0 +1,3 @@
+import qualified Test.Dep as TD
+export val : Int
+val = TD.value

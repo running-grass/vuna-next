@@ -55,14 +55,40 @@ B0 的 Python stage0 已在自举完成后从仓库删除（如需查看请翻 g
 /tmp/hello
 ```
 
+### 包、依赖与 workspace
+
+`vuna.toml` 支持 `[package]`、`[workspace]` 以及三组本地 path 依赖：
+
+```toml
+[package]
+name = "app"
+
+[dependencies]
+base = { path = "../base" }
+
+[app-dependencies]
+cli = { path = "../cli" }
+
+[test-dependencies]
+fixtures = { path = "../fixtures" }
+```
+
+- `lib/` 模块只能使用 `[dependencies]`；`apps/` 还能使用 `[app-dependencies]`；
+  `tests/` 还能使用 `[test-dependencies]`；
+- 同包内模块查找优先级为 `tests/ > apps/ > lib/`（可见范围按当前模块上下文限定）；
+- 依赖只暴露其 `lib/` 模块，且只允许直接依赖；依赖环、缺失路径、模块歧义都会报错；
+- 未传 `--root` 时会从入口文件向上寻找包清单；`--prelude` 未指定时也会向上寻找
+  `prelude/Prelude.vuna`；
+- `vuna check <workspace 根>` 会按 `[workspace].members` 逐包检查。
+
 ## 目录
 
 ```text
 packages/compiler/            自举编译器包（单包，内部分层）
-  vuna.toml                   [package] name = "compiler"
+  vuna.toml                   [package] name = "compiler"（支持 workspace / 依赖清单）
   apps/Main.vuna              编译器入口 / CLI（Apps.Main）
   lib/Compiler/Base/          Util / Ids（通用工具、诊断、ID 计数）
-  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader / Toml
+  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader / Manifest / Toml
   lib/Compiler/Core/          core IR、类型/效应/QTT、Resolve、Infer、ModuleCheck /
                               ModuleResolve、Program、Specialize 等
   lib/Compiler/Codegen/       Common / Split / Dce / FreeVars / Lambdas / Emit / Program
