@@ -10,26 +10,26 @@ import Compiler.Surface.Ast
 
 export resolvePat pat scope seen =
   case pat of
-    PWild => { k = RPWild }
+    PWild => RPWild
     PVar name =>
       let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
       let vid = freshVarId () in
       let _ = mapSet seen name 1 in
       let _ = mapSet scope name vid in
-      { k = RPVar, id = vid, name = name }
-    PInt v => { k = RPInt, v = v }
-    PChar v => { k = RPChar, v = v }
-    PFloat v => { k = RPFloat, v = v }
-    PString v => { k = RPString, v = v }
+      RPVar vid name
+    PInt v => RPInt v
+    PChar v => RPChar v
+    PFloat v => RPFloat v
+    PString v => RPString v
     PUnit =>
       let ci = lookupUnitCtor () in
-      { k = RPCon, cid = ci.ciId, name = "Unit", args = arrayNew () }
+      RPCon ci.ciId "Unit" (arrayNew ())
     PCon name args =>
       let ci = resolveCtorName name in
       let _ = if ci.ciArity != arrayLength args then rFail ("constructor '" ++ name ++ "' expects " ++ strFromInt ci.ciArity ++ " args") else 0 in
       let rargs = arrayNew () in
       let _ = resolvePatList args 0 (arrayLength args) scope seen rargs in
-      { k = RPCon, cid = ci.ciId, name = ci.ciName, args = rargs }
+      RPCon ci.ciId ci.ciName rargs
     PList items =>
       let nil = lookupNilCtor () in
       let cons = lookupConsCtor () in
@@ -37,7 +37,7 @@ export resolvePat pat scope seen =
       let ritems = arrayNew () in
       let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
       let resBox = arrayNew () in
-      let _ = arrayPush resBox { k = RPCon, cid = nil.ciId, name = nil.ciName, args = arrayNew () } in
+      let _ = arrayPush resBox (RPCon nil.ciId nil.ciName (arrayNew ())) in
       let _ = buildPatList ritems (arrayLength ritems - 1) cons resBox in
       arrayGet resBox 0
     PCons head tail =>
@@ -48,26 +48,26 @@ export resolvePat pat scope seen =
       let args = arrayNew () in
       let _ = arrayPush args h in
       let _ = arrayPush args t in
-      { k = RPCon, cid = cons.ciId, name = cons.ciName, args = args }
+      RPCon cons.ciId cons.ciName args
     PTuple items =>
       let ritems = arrayNew () in
       let _ = resolvePatList items 0 (arrayLength items) scope seen ritems in
-      { k = RPTuple, items = ritems }
+      RPTuple ritems
     PRecord fields open =>
       let rfields = arrayNew () in
       let _ = resolveRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
-      { k = RPRecord, fields = rfields, open = (if open then 1 else 0) }
+      RPRecord rfields open
     PAs name innerPat =>
       if name == "_" then
         let inner = resolvePat innerPat scope seen in
-        { k = RPAs, id = 0 - 1, name = "_", pat = inner }
+        RPAs (0 - 1) "_" inner
       else
         let _ = if mapHas seen name then rFail ("duplicate pattern variable '" ++ name ++ "'") else 0 in
         let vid = freshVarId () in
         let _ = mapSet seen name 1 in
         let _ = mapSet scope name vid in
         let inner = resolvePat innerPat scope seen in
-        { k = RPAs, id = vid, name = name, pat = inner }
+        RPAs vid name inner
     PNamedCtor name fields open => resolveNamedCtorPat name fields open scope seen
 
 export checkNamedFieldUnique fields seen i n =
@@ -110,11 +110,11 @@ export resolveNamedCtorPat name fields open scope seen =
     let args = arrayNew () in
     let _ =
       if open then
-        let _ = resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 1 scope seen args in 0
+        let _ = resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) True scope seen args in 0
       else
-        resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) 0 scope seen args
+        resolveNamedCtorPatArgs cfields fields 0 (arrayLength cfields) False scope seen args
     in
-    { k = RPCon, cid = ci.ciId, name = ci.ciName, args = args }
+    RPCon ci.ciId ci.ciName args
   else if hasTypeInfoName name == 1 then
     let tinfo = lookupTypeInfo name in
     let _ = if tinfo.tiIsRecord != 1 then rFail ("type '" ++ tinfo.tiName ++ "' is not a record or constructor") else 0 in
@@ -128,7 +128,7 @@ export resolveNamedCtorPat name fields open scope seen =
     in
     let rfields = arrayNew () in
     let _ = resolveNamedRecordPatFields fields 0 (arrayLength fields) scope seen rfields in
-    { k = RPRecord, fields = rfields, open = (if open then 1 else 0) }
+    RPRecord rfields open
   else rFail ("unknown constructor or record type '" ++ name ++ "'")
 
 export resolveNamedCtorPatArgs cfields fields i n isOpen scope seen args =
@@ -141,8 +141,8 @@ export resolveNamedCtorPatArgs cfields fields i n isOpen scope seen args =
         let rf = arrayGet fields idx in
         case rf of
           MkNamedPatField _ rpat => arrayPush args (resolvePat rpat scope seen)
-      else if isOpen == 1 then
-        arrayPush args { k = RPWild }
+      else if isOpen then
+        arrayPush args RPWild
       else
         rFail ("missing named field '" ++ label ++ "'")
     in
@@ -154,7 +154,7 @@ export resolveNamedRecordPatFields fields i n scope seen out =
     case arrayGet fields i of
       MkNamedPatField label pat =>
         let rp = resolvePat pat scope seen in
-        let _ = arrayPush out { fid = fieldId label, label = label, pat = rp } in
+        let _ = arrayPush out (MkCorePatField (fieldId label) label rp) in
         resolveNamedRecordPatFields fields (i + 1) n scope seen out
 
 export resolvePatList pats i n scope seen out =
@@ -170,7 +170,7 @@ export buildPatList ritems i cons resBox =
     let args = arrayNew () in
     let _ = arrayPush args item in
     let _ = arrayPush args (arrayGet resBox 0) in
-    let _ = arraySet resBox 0 { k = RPCon, cid = cons.ciId, name = cons.ciName, args = args } in
+    let _ = arraySet resBox 0 (RPCon cons.ciId cons.ciName args) in
     buildPatList ritems (i - 1) cons resBox
 
 export resolveRecordPatFields fields i n scope seen out =
@@ -180,5 +180,5 @@ export resolveRecordPatFields fields i n scope seen out =
       MkNamedPatField label pat =>
         let fid = fieldId label in
         let rp = resolvePat pat scope seen in
-        let _ = arrayPush out { fid = fid, label = label, pat = rp } in
+        let _ = arrayPush out (MkCorePatField fid label rp) in
         resolveRecordPatFields fields (i + 1) n scope seen out

@@ -13,65 +13,63 @@ export emitPats pats vals success i =
     emitPat (arrayGet pats i) (arrayGet vals i) rest
 
 export emitPat pat val rest =
-  if pat.k == RPWild then rest
-  else if pat.k == RPVar then
-    "VN_OWN Val v_" ++ strFromInt pat.id ++ " = rt_retain(" ++ val ++ ");\n" ++ rest
-  else if pat.k == RPAs then
-    if pat.id >= 0 then
-      let decl = "VN_OWN Val v_" ++ strFromInt pat.id ++ " = rt_retain(" ++ val ++ ");\n" in
-      decl ++ emitPat pat.pat val rest
-    else emitPat pat.pat val rest
-  else if pat.k == RPInt then
-    if pat.v == 0 then
-      let zid = findCtorIdByName "Zero" in
-      "if ((rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) || (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt zid ++ ")) {\n" ++ rest ++ "}\n"
-    else
-      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
-  else if pat.k == RPChar then
-    "if (rt_is_char(" ++ val ++ ") && rt_char_code(" ++ val ++ ") == (int64_t)" ++ strFromInt pat.v ++ ") {\n" ++ rest ++ "}\n"
-  else if pat.k == RPFloat then
-    "if (rt_is_float(" ++ val ++ ") && rt_float_as_double(" ++ val ++ ") == (double)(" ++ pat.v ++ ")) {\n" ++ rest ++ "}\n"
-  else if pat.k == RPString then
-    let lit = cStrLit pat.v in
-    let len = cStrLen pat.v in
-    "if (rt_is_str(" ++ val ++ ") && rt_str_eq_cstr(" ++ val ++ ", " ++ lit ++ ", " ++ strFromInt len ++ ")) {\n" ++ rest ++ "}\n"
-  else if pat.k == RPCon then
-    let args = pat.args in
-    let n = arrayLength args in
-    if pat.cid == findPreludeCtorId "Zero" then
-      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) {\n" ++ rest ++ "}\n"
-    else if pat.cid == findPreludeCtorId "Succ" then
-      let argPat = arrayGet args 0 in
-      let tp = freshTmp () in
-      "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") > 0) {\nVal " ++ tp ++ " = rt_int(rt_as_int(" ++ val ++ ") - 1);\n" ++ emitPat argPat tp rest ++ "}\n"
-    else
+  case pat of
+    RPWild => rest
+    RPVar pid _ =>
+      "VN_OWN Val v_" ++ strFromInt pid ++ " = rt_retain(" ++ val ++ ");\n" ++ rest
+    RPAs pid _ inner =>
+      if pid >= 0 then
+        let decl = "VN_OWN Val v_" ++ strFromInt pid ++ " = rt_retain(" ++ val ++ ");\n" in
+        decl ++ emitPat inner val rest
+      else emitPat inner val rest
+    RPInt v =>
+      if v == 0 then
+        let zid = findCtorIdByName "Zero" in
+        "if ((rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) || (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt zid ++ ")) {\n" ++ rest ++ "}\n"
+      else
+        "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == (int64_t)" ++ strFromInt v ++ ") {\n" ++ rest ++ "}\n"
+    RPChar v =>
+      "if (rt_is_char(" ++ val ++ ") && rt_char_code(" ++ val ++ ") == (int64_t)" ++ strFromInt v ++ ") {\n" ++ rest ++ "}\n"
+    RPFloat v =>
+      "if (rt_is_float(" ++ val ++ ") && rt_float_as_double(" ++ val ++ ") == (double)(" ++ v ++ ")) {\n" ++ rest ++ "}\n"
+    RPString v =>
+      let lit = cStrLit v in
+      let len = cStrLen v in
+      "if (rt_is_str(" ++ val ++ ") && rt_str_eq_cstr(" ++ val ++ ", " ++ lit ++ ", " ++ strFromInt len ++ ")) {\n" ++ rest ++ "}\n"
+    RPCon cid _ args =>
+      let n = arrayLength args in
+      if cid == findPreludeCtorId "Zero" then
+        "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") == 0) {\n" ++ rest ++ "}\n"
+      else if cid == findPreludeCtorId "Succ" then
+        let argPat = arrayGet args 0 in
+        let tp = freshTmp () in
+        "if (rt_is_int(" ++ val ++ ") && rt_as_int(" ++ val ++ ") > 0) {\nVal " ++ tp ++ " = rt_int(rt_as_int(" ++ val ++ ") - 1);\n" ++ emitPat argPat tp rest ++ "}\n"
+      else
+        let temps = arrayNew () in
+        let decls = arrayNew () in
+        let _ = emitPatConFields val n temps decls in
+        let inner = if n == 0 then rest ++ "\n" else emitPats args temps rest 0 in
+        "if (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt cid ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+    RPTuple items =>
+      let n = arrayLength items in
       let temps = arrayNew () in
       let decls = arrayNew () in
-      let _ = emitPatConFields val n temps decls in
-      let inner = if n == 0 then rest ++ "\n" else emitPats args temps rest 0 in
-      "if (rt_is_adt(" ++ val ++ ") && rt_adt_tag(" ++ val ++ ") == " ++ strFromInt pat.cid ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
-  else if pat.k == RPTuple then
-    let items = pat.items in
-    let n = arrayLength items in
-    let temps = arrayNew () in
-    let decls = arrayNew () in
-    let _ = emitPatTupleFields val n temps decls in
-    let inner = if n == 0 then rest ++ "\n" else emitPats items temps rest 0 in
-    "if (rt_is_pair(" ++ val ++ ") && rt_pair_count(" ++ val ++ ") == " ++ strFromInt n ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
-  else if pat.k == RPRecord then
-    let fields = pat.fields in
-    let n = arrayLength fields in
-    let conds = arrayNew () in
-    let _ = arrayPush conds ("rt_is_rec(" ++ val ++ ")") in
-    let _ = if pat.open == 0 then arrayPush conds ("rt_rec_count(" ++ val ++ ") == " ++ strFromInt n) else 0 in
-    let subpats = arrayNew () in
-    let temps = arrayNew () in
-    let decls = arrayNew () in
-    let _ = emitPatRecordFields val fields 0 n conds subpats temps decls in
-    let condStr = cat (joinWith conds " && ") in
-    let inner = if n == 0 then rest ++ "\n" else emitPats subpats temps rest 0 in
-    "if (" ++ condStr ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
-  else rest
+      let _ = emitPatTupleFields val n temps decls in
+      let inner = if n == 0 then rest ++ "\n" else emitPats items temps rest 0 in
+      "if (rt_is_pair(" ++ val ++ ") && rt_pair_count(" ++ val ++ ") == " ++ strFromInt n ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+    RPRecord fields open =>
+      let n = arrayLength fields in
+      let conds = arrayNew () in
+      let _ = arrayPush conds ("rt_is_rec(" ++ val ++ ")") in
+      let _ = if open then 0 else arrayPush conds ("rt_rec_count(" ++ val ++ ") == " ++ strFromInt n) in
+      let subpats = arrayNew () in
+      let temps = arrayNew () in
+      let decls = arrayNew () in
+      let _ = emitPatRecordFields val fields 0 n conds subpats temps decls in
+      let condStr = cat (joinWith conds " && ") in
+      let inner = if n == 0 then rest ++ "\n" else emitPats subpats temps rest 0 in
+      "if (" ++ condStr ++ ") {\n" ++ cat decls ++ inner ++ "}\n"
+    _ => rest
 
 export emitPatConFields val n temps decls =
   let _ = emitPatConFieldsGo val n temps decls 0 in
@@ -100,13 +98,14 @@ export emitPatTupleFieldsGo val n temps decls i =
 export emitPatRecordFields val fields i n conds subpats temps decls =
   if i >= n then 0
   else
-    let f = arrayGet fields i in
-    let _ = arrayPush conds ("rt_rec_has(" ++ val ++ ", " ++ strFromInt f.fid ++ ")") in
-    let t = freshTmp () in
-    let _ = arrayPush temps t in
-    let _ = arrayPush subpats f.pat in
-    let _ = arrayPush decls ("Val " ++ t ++ " = rt_rec_get(" ++ val ++ ", " ++ strFromInt f.fid ++ ");\n") in
-    emitPatRecordFields val fields (i + 1) n conds subpats temps decls
+    case arrayGet fields i of
+      MkCorePatField fid _ fp =>
+        let _ = arrayPush conds ("rt_rec_has(" ++ val ++ ", " ++ strFromInt fid ++ ")") in
+        let t = freshTmp () in
+        let _ = arrayPush temps t in
+        let _ = arrayPush subpats fp in
+        let _ = arrayPush decls ("Val " ++ t ++ " = rt_rec_get(" ++ val ++ ", " ++ strFromInt fid ++ ");\n") in
+        emitPatRecordFields val fields (i + 1) n conds subpats temps decls
 
 export emitMatch scrutExprs patsList bodies =
   let out = arrayNew () in
@@ -367,8 +366,13 @@ export emitTypeGuard ty v =
   else if k == TyRecord then "rt_is_rec(" ++ v ++ ")"
   else "rt_is_adt(" ++ v ++ ")"
 
+export emitPatIsWild pat =
+  case pat of
+    RPWild => True
+    _ => False
+
 export emitCase e =
-  if arrayLength e.alts == 1 && (arrayGet e.alts 0).rpat.k == RPWild then
+  if arrayLength e.alts == 1 && emitPatIsWild (arrayGet e.alts 0).rpat then
     let scrut = emitExpr e.scrut in
     let t = freshTmp () in
     let body = emitExpr ((arrayGet e.alts 0).rbody) in

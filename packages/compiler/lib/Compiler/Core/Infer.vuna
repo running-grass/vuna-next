@@ -62,25 +62,26 @@ export tyProjField baseTy label =
   else rFail ("type error: field projection '" ++ label ++ "' requires a record, got " ++ tyToString r)
 
 export inferPat pat expected env =
-  if pat.k == RPWild then 0
-  else if pat.k == RPVar then mapSet env (strFromInt pat.id) expected
-  else if pat.k == RPInt then
-    if pat.v == 0 && tyIsConNamed expected "Nat" then 0
-    else tyUnify expected (primInt ())
-  else if pat.k == RPChar then tyUnify expected (primChar ())
-  else if pat.k == RPFloat then tyUnify expected (primFloat ())
-  else if pat.k == RPString then tyUnify expected (primString ())
-  else if pat.k == RPUnit then tyUnify expected (primUnit ())
-  else if pat.k == RPAs then
-    let _ = if pat.id >= 0 then mapSet env (strFromInt pat.id) expected else 0 in
-    inferPat pat.pat expected env
-  else if pat.k == RPTuple then inferPatTuple pat expected env
-  else if pat.k == RPRecord then inferPatRecord pat expected env
-  else if pat.k == RPCon then inferPatCon pat expected env
-  else rFail ("internal: unsupported pattern in type checker kind " ++ strFromInt pat.k)
+  case pat of
+    RPWild => 0
+    RPVar pid _ =>
+      let _ = mapSet env (strFromInt pid) expected in
+      0
+    RPInt v =>
+      if v == 0 && tyIsConNamed expected "Nat" then 0
+      else tyUnify expected (primInt ())
+    RPChar _ => tyUnify expected (primChar ())
+    RPFloat _ => tyUnify expected (primFloat ())
+    RPString _ => tyUnify expected (primString ())
+    RPAs pid _ inner =>
+      let _ = if pid >= 0 then mapSet env (strFromInt pid) expected else 0 in
+      inferPat inner expected env
+    RPTuple items => inferPatTuple items expected env
+    RPRecord fields open => inferPatRecord fields open expected env
+    RPCon cid _ args => inferPatCon cid args expected env
 
-export inferPatTuple pat expected env =
-  let n = arrayLength pat.items in
+export inferPatTuple items expected env =
+  let n = arrayLength items in
   let r = tyResolve expected in
   let k = tyKind r in
   let itemTys = arrayNew () in
@@ -95,7 +96,7 @@ export inferPatTuple pat expected env =
       else fillTyArrayFrom itemTys existing 0 n
     else rFail ("type error: tuple pattern does not match type " ++ tyToString r)
   in
-  inferPatList pat.items itemTys 0 n env
+  inferPatList items itemTys 0 n env
 
 export fillTyArray out val i n =
   if i >= n then 0
@@ -115,8 +116,7 @@ export fillTyArrayFrom out src i n =
     let _ = arrayPush out (arrayGet src i) in
     fillTyArrayFrom out src (i + 1) n
 
-export inferPatRecord pat expected env =
-  let fields = pat.fields in
+export inferPatRecord fields open expected env =
   let n = arrayLength fields in
   let r = tyResolve expected in
   let k = tyKind r in
@@ -126,35 +126,37 @@ export inferPatRecord pat expected env =
   else
     let fmap = mapNew () in
     let _ = inferPatRecordFresh fields 0 n fmap in
-    let recTy = tyRecordId fmap (if pat.open == 1 then 1 else 0) in
+    let recTy = tyRecordId fmap (if open then 1 else 0) in
     let _ = tyUnify expected recTy in
     inferPatRecordTyped fields 0 n fmap env
 
 export inferPatRecordAny fields i n env =
   if i >= n then 0
   else
-    let f = arrayGet fields i in
-    let _ = inferPat f.pat (primAny ()) env in
-    inferPatRecordAny fields (i + 1) n env
+    case arrayGet fields i of
+      MkCorePatField _ _ fp =>
+        let _ = inferPat fp (primAny ()) env in
+        inferPatRecordAny fields (i + 1) n env
 
 export inferPatRecordFresh fields i n fmap =
   if i >= n then 0
   else
-    let f = arrayGet fields i in
-    let _ = mapSet fmap f.label (tyFreshVar ()) in
-    inferPatRecordFresh fields (i + 1) n fmap
+    case arrayGet fields i of
+      MkCorePatField _ label _ =>
+        let _ = mapSet fmap label (tyFreshVar ()) in
+        inferPatRecordFresh fields (i + 1) n fmap
 
 export inferPatRecordTyped fields i n fmap env =
   if i >= n then 0
   else
-    let f = arrayGet fields i in
-    let _ = inferPat f.pat (mapGet fmap f.label 0) env in
-    inferPatRecordTyped fields (i + 1) n fmap env
+    case arrayGet fields i of
+      MkCorePatField _ label fp =>
+        let _ = inferPat fp (mapGet fmap label 0) env in
+        inferPatRecordTyped fields (i + 1) n fmap env
 
-export inferPatCon pat expected env =
-  let ci = arrayGet gCtors pat.cid in
+export inferPatCon cid args expected env =
+  let ci = arrayGet gCtors cid in
   let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
-  let args = pat.args in
   let n = arrayLength args in
   if n == 0 then tyUnify cty expected
   else
@@ -522,13 +524,14 @@ export inferCaseAlts alts scrutTy result i n env outer =
       inferCaseAlts alts scrutTy result (i + 1) n env outer
 
 export patCouldMatch pat expected =
-  let p = if pat.k == RPAs then pat.pat else pat in
-  if p.k == RPCon then
-    let ci = arrayGet gCtors p.cid in
-    let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
-    let parts = tySplitArrows cty in
-    tyCompatible parts.ret (tyCloneFresh expected)
-  else 1
+  case pat of
+    RPAs _ _ inner => patCouldMatch inner expected
+    RPCon cid _ _ =>
+      let ci = arrayGet gCtors cid in
+      let cty = tyInstantiate (schemeBoxGet ci.ciSchemeBox) 0 in
+      let parts = tySplitArrows cty in
+      tyCompatible parts.ret (tyCloneFresh expected)
+    _ => 1
 
 export clauseHasImpossiblePattern rpats expected arity i n =
   if i >= n then 0

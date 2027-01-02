@@ -18,18 +18,15 @@ export patBoundIds pat =
   out
 
 export patBoundIdsGo pat out =
-  if pat.k == RPVar then
-    arrayPush out pat.id
-  else if pat.k == RPAs then
-    let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
-    patBoundIdsGo pat.pat out
-  else if pat.k == RPCon then
-    patBoundIdsList pat.args out 0 (arrayLength pat.args)
-  else if pat.k == RPTuple then
-    patBoundIdsList pat.items out 0 (arrayLength pat.items)
-  else if pat.k == RPRecord then
-    patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields)
-  else 0
+  case pat of
+    RPVar pid _ => arrayPush out pid
+    RPAs pid _ inner =>
+      let _ = if pid >= 0 then arrayPush out pid else 0 in
+      patBoundIdsGo inner out
+    RPCon _ _ args => patBoundIdsList args out 0 (arrayLength args)
+    RPTuple items => patBoundIdsList items out 0 (arrayLength items)
+    RPRecord fields _ => patBoundIdsRecord fields out 0 (arrayLength fields)
+    _ => 0
 
 export patBoundIdsList pats out i n =
   if i >= n then 0
@@ -40,6 +37,8 @@ export patBoundIdsList pats out i n =
 export patBoundIdsRecord fields out i n =
   if i >= n then 0
   else
-    let _ = patBoundIdsGo (arrayGet fields i).pat out in
-    patBoundIdsRecord fields out (i + 1) n
+    case arrayGet fields i of
+      MkCorePatField _ _ fp =>
+        let _ = patBoundIdsGo fp out in
+        patBoundIdsRecord fields out (i + 1) n
 

@@ -115,23 +115,24 @@ export tcTermVar id =
     v
 
 export patTerm pat =
-  if pat.k == RPVar then tcTermVar pat.id
-  else if pat.k == RPWild then tyFreshVarFlag 1
-  else if pat.k == RPAs then patTerm pat.pat
-  else if pat.k == RPInt then tyTermConId "Int" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == RPChar then tyTermConId "Char" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == RPFloat then tyTermConId "Float" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
-  else if pat.k == RPString then tyTermConId "String" (arrayNew ())
-  else if pat.k == RPCon then
-    let ci = arrayGet gCtors pat.cid in
-    let args = arrayNew () in
-    let _ = patTermList pat.args 0 (arrayLength pat.args) args in
-    tyTermConId (ctorCanonical ci) args
-  else if pat.k == RPTuple then
-    let args = arrayNew () in
-    let _ = patTermList pat.items 0 (arrayLength pat.items) args in
-    tyTermConId "Tuple" args
-  else tyFreshVarFlag 1
+  case pat of
+    RPVar pid _ => tcTermVar pid
+    RPWild => tyFreshVarFlag 1
+    RPAs _ _ inner => patTerm inner
+    RPInt _ => tyTermConId "Int" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+    RPChar _ => tyTermConId "Char" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+    RPFloat _ => tyTermConId "Float" (arrayOf1 (tyTermConId "Lit" (arrayNew ())))
+    RPString _ => tyTermConId "String" (arrayNew ())
+    RPCon cid _ pargs =>
+      let ci = arrayGet gCtors cid in
+      let args = arrayNew () in
+      let _ = patTermList pargs 0 (arrayLength pargs) args in
+      tyTermConId (ctorCanonical ci) args
+    RPTuple items =>
+      let args = arrayNew () in
+      let _ = patTermList items 0 (arrayLength items) args in
+      tyTermConId "Tuple" args
+    _ => tyFreshVarFlag 1
 
 export patTermList arr i n out =
   if i >= n then 0
@@ -140,22 +141,20 @@ export patTermList arr i n out =
     patTermList arr (i + 1) n out
 
 export collectStrictPatVars pat out =
-  if pat.k == RPAs then
-    let _ = if pat.id >= 0 then arrayPush out pat.id else 0 in
-    collectStrictPatVars pat.pat out
-  else if pat.k == RPCon then
-    let _ = patBoundIdsList pat.args out 0 (arrayLength pat.args) in
-    0
-  else if pat.k == RPTuple then
-    let _ = patBoundIdsList pat.items out 0 (arrayLength pat.items) in
-    0
-  else if pat.k == RPRecord then
-    let _ = patBoundIdsRecord pat.fields out 0 (arrayLength pat.fields) in
-    0
-  else if pat.k == RPList then
-    let _ = patBoundIdsList pat.items out 0 (arrayLength pat.items) in
-    0
-  else 0
+  case pat of
+    RPAs pid _ inner =>
+      let _ = if pid >= 0 then arrayPush out pid else 0 in
+      collectStrictPatVars inner out
+    RPCon _ _ args =>
+      let _ = patBoundIdsList args out 0 (arrayLength args) in
+      0
+    RPTuple items =>
+      let _ = patBoundIdsList items out 0 (arrayLength items) in
+      0
+    RPRecord fields _ =>
+      let _ = patBoundIdsRecord fields out 0 (arrayLength fields) in
+      0
+    _ => 0
 
 export collectTopCalls e out =
   let k = e.k in
@@ -544,11 +543,12 @@ export checkClauseMultiplicities clause rpats mults i n =
         let _ = patBoundIdsGo pat ids in
         checkErasedVars ids clause.rcBody 0 (arrayLength ids)
       else if mult == 1 then
-        if pat.k != RPVar then rFail "linear parameter pattern must be a variable"
-        else
-          let count = countIdUsesExpr pat.id clause.rcBody in
-          if count == 1 then 0
-          else rFail ("type error: linear variable '" ++ pat.name ++ "' used " ++ strFromInt count ++ " times (expected exactly once)")
+        case pat of
+          RPVar pid pname =>
+            let count = countIdUsesExpr pid clause.rcBody in
+            if count == 1 then 0
+            else rFail ("type error: linear variable '" ++ pname ++ "' used " ++ strFromInt count ++ " times (expected exactly once)")
+          _ => rFail "linear parameter pattern must be a variable"
       else 0
     in
     checkClauseMultiplicities clause rpats mults (i + 1) n

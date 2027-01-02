@@ -411,9 +411,10 @@ export resolveHandleReturn rc scope =
       let seen = mapNew () in
       let rpat = resolvePat pat newScope seen in
       let pid =
-        if rpat.k == RPVar then rpat.id
-        else if rpat.k == RPWild then freshVarId ()
-        else rFail "return clause pattern must be a variable or _"
+        case rpat of
+          RPVar vpid _ => vpid
+          RPWild => freshVarId ()
+          _ => rFail "return clause pattern must be a variable or _"
       in
       let body = resolveExpr bodyExpr newScope in
       { k = RLam, paramIds = arrayOf1 pid, body = body, lid = freshLamId (), handler = 0 }
@@ -448,10 +449,13 @@ export resolveHandleClausePats pats i n scope seen paramIds =
   else
     let rpat = resolvePat (arrayGet pats i) scope seen in
     let _ =
-      if rpat.k == RPVar then arrayPush paramIds rpat.id
-      else if rpat.k == RPWild then arrayPush paramIds (freshVarId ())
-      else if rpat.k == RPCon && rpat.name == "Unit" && arrayLength rpat.args == 0 then arrayPush paramIds (freshVarId ())
-      else rFail "B3 handler clause patterns must be variables, _ or ()"
+      case rpat of
+        RPVar vpid _ => arrayPush paramIds vpid
+        RPWild => arrayPush paramIds (freshVarId ())
+        RPCon _ cname cargs =>
+          if cname == "Unit" && arrayLength cargs == 0 then arrayPush paramIds (freshVarId ())
+          else rFail "B3 handler clause patterns must be variables, _ or ()"
+        _ => rFail "B3 handler clause patterns must be variables, _ or ()"
     in
     resolveHandleClausePats pats (i + 1) n scope seen paramIds
 
