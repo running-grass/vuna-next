@@ -199,6 +199,7 @@ Val g_ctor_195;
 Val g_ctor_196;
 Val g_ctor_197;
 Val g_ctor_198;
+Val g_ctor_199;
 Val fn_ctor_4(Val *env, Val *args) {
   (void)env;
   return rt_alloc_adt(4, 1, args);
@@ -554,6 +555,10 @@ Val fn_ctor_190(Val *env, Val *args) {
 Val fn_ctor_191(Val *env, Val *args) {
   (void)env;
   return rt_alloc_adt(191, 1, args);
+}
+Val fn_ctor_192(Val *env, Val *args) {
+  (void)env;
+  return rt_alloc_adt(192, 2, args);
 }
 Val fn_1_not(Val *env, Val *args) {
   (void)env;
@@ -12042,20 +12047,21 @@ static void vn_init(void) {
   rt_register_ctor(189, "TBool", 1);
   rt_register_ctor(190, "TArr", 1);
   rt_register_ctor(191, "TTab", 1);
-  g_ctor_192 = rt_alloc_adt(192, 0, NULL);
-  rt_register_ctor(192, "ExRun", 0);
+  rt_register_ctor(192, "MkTomlPair", 2);
   g_ctor_193 = rt_alloc_adt(193, 0, NULL);
-  rt_register_ctor(193, "ExCheck", 0);
+  rt_register_ctor(193, "ExRun", 0);
   g_ctor_194 = rt_alloc_adt(194, 0, NULL);
-  rt_register_ctor(194, "ExCheckError", 0);
+  rt_register_ctor(194, "ExCheck", 0);
   g_ctor_195 = rt_alloc_adt(195, 0, NULL);
-  rt_register_ctor(195, "ExBuildError", 0);
+  rt_register_ctor(195, "ExCheckError", 0);
   g_ctor_196 = rt_alloc_adt(196, 0, NULL);
-  rt_register_ctor(196, "ExEmitC", 0);
+  rt_register_ctor(196, "ExBuildError", 0);
   g_ctor_197 = rt_alloc_adt(197, 0, NULL);
-  rt_register_ctor(197, "ExRuntimeError", 0);
+  rt_register_ctor(197, "ExEmitC", 0);
   g_ctor_198 = rt_alloc_adt(198, 0, NULL);
-  rt_register_ctor(198, "ExPackage", 0);
+  rt_register_ctor(198, "ExRuntimeError", 0);
+  g_ctor_199 = rt_alloc_adt(199, 0, NULL);
+  rt_register_ctor(199, "ExPackage", 0);
 }
 
 int main(int argc, char **argv) {

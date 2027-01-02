@@ -8,7 +8,7 @@ export record TestSpec where
   tsExecutor : Executor
   tsEntry : String
   tsExpected : String
-  tsArgs : Any
+  tsArgs : Array String
   tsArgsFile : String
   tsTimeout : Int
   tsRoot : String

@@ -11,18 +11,17 @@ export data TomlValue(..) where
   TStr : String -> TomlValue
   TInt : Int -> TomlValue
   TBool : Bool -> TomlValue
-  TArr : Any -> TomlValue
-  TTab : Any -> TomlValue
+  TArr : Array TomlValue -> TomlValue
+  TTab : Array TomlPair -> TomlValue
 
 export record TomlEntry where
-  teSection : Any
+  teSection : Array String
   teKey : String
   teValue : TomlValue
   teLine : Int
 
-export record TomlPair where
-  ttKey : String
-  ttValue : TomlValue
+export data TomlPair(..) where
+  MkTomlPair : String -> TomlValue -> TomlPair
 
 -- Parser state:
 -- 0 src, 1 i, 2 n, 3 line, 4 col, 5 file, 6 entries, 7 section
@@ -388,7 +387,7 @@ export tparseInlineItems arr =
     let _ = tskipSpaces () in
     let v = tparseValue () in
     let key = tjoinKeySegs segs in
-    let pair = { ttKey = key, ttValue = v } in
+    let pair = MkTomlPair key v in
     let _ = arrayPush arr pair in
     let _ = tskipSpaces () in
     let ch2 = tpeek () in
@@ -468,7 +467,10 @@ export tomlRenderTable arr i n =
   if i >= n then ""
   else
     let p = arrayGet arr i in
-    let piece = p.ttKey ++ " = " ++ tomlRenderValue p.ttValue in
+    let piece =
+      case p of
+        MkTomlPair k v => k ++ " = " ++ tomlRenderValue v
+    in
     if i + 1 >= n then piece
     else piece ++ ", " ++ tomlRenderTable arr (i + 1) n
 

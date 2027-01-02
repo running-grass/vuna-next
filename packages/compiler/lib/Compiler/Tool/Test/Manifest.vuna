@@ -38,11 +38,11 @@ export record TestManifest where
   tmExecutor : Executor
   tmEntry : String
   tmExpected : String
-  tmArgs : Any
+  tmArgs : Array String
   tmArgsFile : String
   tmTimeout : Int
   tmRoot : String
-  tmOverrides : Any
+  tmOverrides : Array TomlPair
   tmIsFamily : Bool
   tmLine : Int
 
@@ -145,11 +145,13 @@ export overrideGo pairs defaultExec member i n =
   if i >= n then defaultExec
   else
     let p = arrayGet pairs i in
-    if p.ttKey == member then
-      case p.ttValue of
-        TStr s => parseExecutor s
-        _ => defaultExec
-    else overrideGo pairs defaultExec member (i + 1) n
+    case p of
+      MkTomlPair key val =>
+        if key == member then
+          case val of
+            TStr s => parseExecutor s
+            _ => defaultExec
+        else overrideGo pairs defaultExec member (i + 1) n
 
 export parseStrArray file line arr =
   let out = arrayNew () in
