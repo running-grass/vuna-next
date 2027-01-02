@@ -1,0 +1,194 @@
+-- | Process and temporary-file helpers for the test framework.
+
+import Base.Util
+
+export gTestCounter = arrayOf1 0
+
+export gTestRootBox = arrayOf1 ""
+
+export nextCounter () =
+  let box = gTestCounter in
+  let n = arrayGet box 0 in
+  let _ = arraySet box 0 (n + 1) in
+  n
+
+export uniqueTag prefix =
+  prefix ++ "-" ++ strFromInt (now) ++ "-" ++ strFromInt (nextCounter ())
+
+export shellQuote s =
+  let out = arrayNew () in
+  let _ = arrayPush out "'" in
+  let _ = shellQuoteGo s 0 (strLength s) out in
+  let _ = arrayPush out "'" in
+  cat out
+
+export shellQuoteGo s i n out =
+  if i >= n then 0
+  else
+    let ch = strAt s i in
+    let piece = if ch == 39 then "'\\''" else strFromCode ch in
+    let _ = arrayPush out piece in
+    shellQuoteGo s (i + 1) n out
+
+export optStr opts key def =
+  if mapHas opts key then mapGet opts key def else def
+
+export optInt opts key def =
+  if mapHas opts key then
+    let raw = mapGet opts key "" in
+    if raw == "" then def else strToInt raw
+  else def
+
+export firstLine text =
+  let idx = findChar text 10 0 (strLength text) in
+  if idx < 0 then text else strSubstring 0 idx text
+
+export findChar text ch i n =
+  if i >= n then -1
+  else if strAt text i == ch then i
+  else findChar text ch (i + 1) n
+
+export trimText text =
+  let n = strLength text in
+  let lo = trimLeft text 0 n in
+  let hi = trimRight text (n - 1) in
+  if hi < lo then "" else strSubstring lo (hi - lo + 1) text
+
+export trimLeft text i n =
+  if i >= n then i
+  else
+    let ch = strAt text i in
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 then trimLeft text (i + 1) n
+    else i
+
+export trimRight text i =
+  if i < 0 then i
+  else
+    let ch = strAt text i in
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 then trimRight text (i - 1)
+    else i
+
+export containsText hay needle =
+  if strLength needle == 0 then True
+  else containsTextFrom hay needle 0 (strLength hay) (strLength needle)
+
+export containsTextFrom hay needle i n m =
+  if i + m > n then False
+  else if startsWithAt hay i needle == 1 then True
+  else containsTextFrom hay needle (i + 1) n m
+
+export splitLines text =
+  let out = arrayNew () in
+  let _ = splitLinesGo text 0 0 (strLength text) out in
+  out
+
+export splitLinesGo text start i n out =
+  if i >= n then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) text) else 0 in
+    0
+  else if strAt text i == 10 then
+    let _ = if i > start then arrayPush out (strSubstring start (i - start) text) else 0 in
+    splitLinesGo text (i + 1) (i + 1) n out
+  else
+    splitLinesGo text start (i + 1) n out
+
+export pathIsDir path =
+  system ("test -d " ++ shellQuote path) == 0
+
+export pathIsFile path =
+  system ("test -f " ++ shellQuote path) == 0
+
+export makeUniqueDirGo base prefix tries =
+  if tries > 100 then fail ("test: cannot create temporary directory under " ++ base)
+  else
+    let dir = base ++ "/" ++ uniqueTag prefix in
+    if system ("mkdir " ++ shellQuote dir) == 0 then dir
+    else makeUniqueDirGo base prefix (tries + 1)
+
+export testRoot () =
+  let box = gTestRootBox in
+  let existing = arrayGet box 0 in
+  if existing != "" then existing
+  else
+    let base = getEnv "TMPDIR" in
+    let root = if base == "" then "/tmp" else base in
+    let dir = makeUniqueDirGo root "vuna-test" 0 in
+    let _ = arraySet box 0 dir in
+    dir
+
+export makeTempDir prefix =
+  let dir = testRoot () ++ "/" ++ prefix ++ "-" ++ strFromInt (nextCounter ()) in
+  let _ = system ("mkdir -p " ++ shellQuote dir) in
+  dir
+
+export cleanupTestRoot () =
+  let root = arrayGet gTestRootBox 0 in
+  if root != "" && getEnv "VUNA_TEST_KEEP" == "" then system ("rm -rf " ++ shellQuote root) else 0
+
+export readLinesFromFind cmd target tmp =
+  let full = "find " ++ shellQuote target ++ " " ++ cmd ++ " | LC_ALL=C sort > " ++ shellQuote tmp in
+  let rc = system full in
+  let _ = if rc != 0 then fail ("test: cannot scan directory: " ++ target) else 0 in
+  let text = if fileExists tmp then readFile tmp else "" in
+  splitLines text
+
+export findCaseManifests target =
+  let tmp = testRoot () ++ "/find-" ++ strFromInt (nextCounter ()) in
+  let files = readLinesFromFind "-type f -name case.toml -not -path '*/.*'" target tmp in
+  let _ = if fileExists tmp then removeFile tmp else 0 in
+  files
+
+export findFamilyEntries dir =
+  let tmp = testRoot () ++ "/family-" ++ strFromInt (nextCounter ()) in
+  let files = readLinesFromFind "-maxdepth 1 -type f -name '*.vuna'" dir tmp in
+  let _ = if fileExists tmp then removeFile tmp else 0 in
+  files
+
+export basenameOf path =
+  let n = strLength path in
+  let idx = lastSlashIdx path 0 n (-1) in
+  if idx < 0 then path else strSubstring (idx + 1) (n - idx - 1) path
+
+export lastSlashIdx path i n last =
+  if i >= n then last
+  else if strAt path i == 47 then lastSlashIdx path (i + 1) n i
+  else lastSlashIdx path (i + 1) n last
+
+export stripVunaExt name =
+  let n = strLength name in
+  if n >= 5 then
+    if strSubstring (n - 5) 5 name == ".vuna" then strSubstring 0 (n - 5) name else name
+  else name
+
+
+export joinShellArgs args =
+  let out = arrayNew () in
+  let _ = joinShellArgsGo args 0 (arrayLength args) out in
+  cat out
+
+export joinShellArgsGo args i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (shellQuote (arrayGet args i)) in
+    let _ = arrayPush out " " in
+    joinShellArgsGo args (i + 1) n out
+
+export captureRun cmd cwd timeoutSecs outPath errPath =
+  let timed =
+    if timeoutSecs > 0 then
+      "timeout -s TERM -k 2 " ++ strFromInt timeoutSecs ++ " " ++ cmd
+    else cmd
+  in
+  let full = if cwd == "" then timed else "cd " ++ shellQuote cwd ++ " && " ++ timed in
+  let wrapped = "(" ++ full ++ ") > " ++ shellQuote outPath ++ " 2> " ++ shellQuote errPath in
+  let rc = system wrapped in
+  let out = if fileExists outPath then readFile outPath else "" in
+  let err = if fileExists errPath then readFile errPath else "" in
+  TimedResult rc out err (rc == 124 || rc == 137)
+
+export record TimedResult where
+  trc : Int
+  tout : String
+  terr : String
+  ttimeout : Bool
+

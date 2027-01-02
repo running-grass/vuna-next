@@ -1,10 +1,10 @@
-import Compiler.Base.Util
+import Compiler.Common.Util
 import Compiler.Codegen.Program
 import Compiler.Codegen.Split
 import Compiler.Core.Program
 import Compiler.Surface.Loader
 import Compiler.Surface.Manifest
-import Compiler.Tool.Test.Engine
+import Compiler.Tool.Test.Driver
 -- ---------------------------------------------------------------
 -- CLI
 -- ---------------------------------------------------------------
@@ -95,6 +95,12 @@ export parseCliArgsUntil i stop n opts entryBox =
     else if arg == "--compiler" then
       let _ = mapSet opts "compiler" (argAt (i + 1)) in
       parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--driver" then
+      let _ = mapSet opts "driver" (argAt (i + 1)) in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
+    else if arg == "--build-driver" then
+      let _ = mapSet opts "buildDriver" (argAt (i + 1)) in
+      parseCliArgsUntil (i + 2) stop n opts entryBox
     else if stringStartsWith arg "--" == 1 then
       fail ("unknown option: " ++ arg)
     else
@@ -169,8 +175,11 @@ export resolvePrelude opts root =
     let local = pathAbsNorm root ++ "/prelude/Prelude.vuna" in
     if fileExists local then local
     else
-      let up = findPreludeUp (pathAbsNorm root) in
-      if up != "" then up else "prelude/Prelude.vuna"
+      let wsPrelude = findWorkspacePrelude (pathAbsNorm root) in
+      if wsPrelude != "" then wsPrelude
+      else
+        let up = findPreludeUp (pathAbsNorm root) in
+        if up != "" then up else "packages/prelude/lib/Prelude.vuna"
 
 export doBuild opts entry =
   let outPath = optGet opts "out" "a.out" in
@@ -336,11 +345,55 @@ export loadCheckFiles root preludeAbs files i n =
     let _ = loadCheckTarget root preludeAbs f fallback in
     loadCheckFiles root preludeAbs files (i + 1) n
 
+export fileSegments rel =
+  splitOnChar rel 47
+
+export nestedManifestAt segments i stop dir =
+  if i >= stop then 0
+  else
+    let seg = arrayGet segments i in
+    if i == 0 then nestedManifestAt segments (i + 1) stop (dir ++ "/" ++ seg)
+    else
+      let next = dir ++ "/" ++ seg in
+      if fileExists (next ++ "/vuna.toml") then 1
+      else nestedManifestAt segments (i + 1) stop next
+
+export hasNestedManifest rootAbs file =
+  let rel = relativeTo rootAbs file in
+  let segs = fileSegments rel in
+  let n = arrayLength segs in
+  if n <= 1 then 0
+  else nestedManifestAt segs 0 (n - 1) rootAbs
+
+export isTestFixtureFile rootAbs file =
+  let rel = relativeTo rootAbs file in
+  if stringStartsWith rel "tests/" != 1 then 0
+  else if stringStartsWith rel "tests/Tests/" == 1 then 0
+  else 1
+
+export filterNonNested rootAbs files i n out =
+  if i >= n then 0
+  else
+    let f = arrayGet files i in
+    let _ = if hasNestedManifest rootAbs f == 0 && isTestFixtureFile rootAbs f == 0 then arrayPush out f else 0 in
+    filterNonNested rootAbs files (i + 1) n out
+
 export checkDirectory root preludeAbs dirAbs =
-  let files = findVunaFiles dirAbs in
+  let files0 = findVunaFiles dirAbs in
+  let files = arrayNew () in
+  let _ = filterNonNested (absNormPath root) files0 0 (arrayLength files0) files in
   let n = arrayLength files in
   let _ = loadCheckFiles root preludeAbs files 0 n in
   n
+
+export firstLine text =
+  let idx = findChar10 text 0 (strLength text) in
+  if idx < 0 then text else strSubstring 0 idx text
+
+export findChar10 text i n =
+  if i >= n then -1
+  else if strAt text i == 10 then i
+  else findChar10 text (i + 1) n
 
 export selfCompilerPath () =
   let tmp = "/tmp/vuna-self-" ++ strFromInt (now) in
@@ -410,6 +463,87 @@ export doRun opts entry sep n =
   let _ = system ("rm -rf " ++ shellQuote genDir ++ " " ++ shellQuote outPath ++ " " ++ shellQuote (outPath ++ ".gen.c")) in
   let _ = if rc != 0 then exit rc else 0 in
   0
+
+export buildTestDriver opts target outPath =
+  let pkgRoot = packageRootFor target in
+  let prelude = resolvePrelude opts pkgRoot in
+  let srcPath = writeDriverSource pkgRoot target in
+  let bopts = mapNew () in
+  let _ = mapSet bopts "out" outPath in
+  let _ = mapSet bopts "root" pkgRoot in
+  let _ = mapSet bopts "prelude" prelude in
+  let _ = mapSet bopts "runtime" (optGet opts "runtime" "runtime") in
+  let _ = mapSet bopts "cc" (optGet opts "cc" "cc") in
+  let _ = if optGet opts "runtimeObj" "" != "" then mapSet bopts "runtimeObj" (optGet opts "runtimeObj" "") else 0 in
+  let _ = setSplitN 0 in
+  let _ = doBuild bopts srcPath in
+  let _ = removeFileIfExists srcPath in
+  let _ = removeFileIfExists (outPath ++ ".gen.c") in
+  let _ = system ("rm -rf " ++ shellQuote (outPath ++ ".gen")) in
+  0
+
+export appendCliArg parts flag val =
+  let _ = arrayPush parts " " in
+  let _ = arrayPush parts flag in
+  let _ = arrayPush parts " " in
+  let _ = arrayPush parts (shellQuote val) in
+  0
+
+export appendCliFlag parts flag =
+  let _ = arrayPush parts " " in
+  let _ = arrayPush parts flag in
+  0
+
+export appendCliList parts flag arr i n =
+  if i >= n then 0
+  else
+    let _ = appendCliArg parts flag (arrayGet arr i) in
+    appendCliList parts flag arr (i + 1) n
+
+export testDriverCommand opts target driverPath =
+  let pkgRoot = packageRootFor target in
+  let compiler = optGet opts "compiler" "" in
+  let compilerPath = if compiler == "" then selfCompilerPath () else compiler in
+  let prelude = resolvePrelude opts pkgRoot in
+  let runtime = optGet opts "runtime" "runtime" in
+  let cc = optGet opts "cc" "cc" in
+  let runtimeObj = optGet opts "runtimeObj" "" in
+  let parts = arrayNew () in
+  let _ = arrayPush parts (shellQuote driverPath) in
+  let _ = arrayPush parts " " in
+  let _ = arrayPush parts (shellQuote target) in
+  let _ = appendCliArg parts "--compiler" compilerPath in
+  let _ = appendCliArg parts "--prelude" prelude in
+  let _ = appendCliArg parts "--runtime" runtime in
+  let _ = appendCliArg parts "--cc" cc in
+  let _ = if runtimeObj != "" then appendCliArg parts "--runtime-obj" runtimeObj else 0 in
+  let _ = if mapHas opts "timeout" then appendCliArg parts "--timeout" (optGet opts "timeout" "") else 0 in
+  let _ = if mapHas opts "split" then appendCliArg parts "--split" (optGet opts "split" "") else 0 in
+  let _ = if mapHas opts "list" then appendCliFlag parts "--list" else 0 in
+  let names = if mapHas opts "name" then mapGet opts "name" (arrayNew ()) else arrayNew () in
+  let _ = appendCliList parts "--name" names 0 (arrayLength names) in
+  let only = if mapHas opts "only" then mapGet opts "only" (arrayNew ()) else arrayNew () in
+  let _ = appendCliList parts "--only" only 0 (arrayLength only) in
+  cat parts
+
+export runTestCommand opts target =
+  let buildOut = optGet opts "buildDriver" "" in
+  if buildOut != "" then buildTestDriver opts target buildOut
+  else
+    let prebuilt = optGet opts "driver" "" in
+    if prebuilt != "" then
+      let cmd = testDriverCommand opts target prebuilt in
+      let rc = system cmd in
+      let _ = if rc != 0 then exit rc else 0 in
+      0
+    else
+      let outPath = "/tmp/vuna-test-driver-" ++ strFromInt (now) in
+      let _ = buildTestDriver opts target outPath in
+      let cmd = testDriverCommand opts target outPath in
+      let rc = system cmd in
+      let _ = removeFileIfExists outPath in
+      let _ = if rc != 0 then exit rc else 0 in
+      0
 
 export main () =
   let n = argCount () in

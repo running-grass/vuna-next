@@ -1,0 +1,8 @@
+listNth k xs =
+  case xs of
+    Nil => 0
+    Cons x rest => if k <= 0 then x else listNth (k - 1) rest
+
+export get xs i = listNth (finToInt i) xs
+
+export getMaybe xs n = if n < 0 then Nothing else Just (listNth n xs)

@@ -1,44 +1,41 @@
-"""Check compiler package layering and module import DAG.
-
-Rules (dependencies flow downward):
-  Apps.Main -> Base / Surface / Core / Codegen / Tool
-  Tool      -> Base / Surface / Tool
-  Codegen   -> Base / Core / Codegen
-  Core      -> Base / Surface / Core
-  Surface   -> Base / Surface
-  Base      -> Base
-Also rejects any import cycle between compiler modules.
-"""
+"""Check compiler package layering and module import DAG."""
 from __future__ import annotations
 
 from collections import defaultdict
 import pathlib
 import re
 import sys
+import tomllib
 
-from .paths import COMPILER_ROOT
-
-PKG = COMPILER_ROOT
-LIB = PKG / "lib" / "Compiler"
-ENTRY = "Apps.Main"
+from .paths import ROOT
 
 LAYERS = {
-    "Base": set(),
-    "Surface": {"Base", "Surface"},
-    "Core": {"Base", "Surface", "Core"},
-    "Codegen": {"Base", "Core", "Codegen"},
-    "Tool": {"Base", "Surface", "Tool"},
-    "App": {"Base", "Surface", "Core", "Codegen", "Tool", "App"},
+    "Common": set(),
+    "Surface": {"Common", "Surface"},
+    "Core": {"Common", "Surface", "Core"},
+    "Codegen": {"Common", "Core", "Codegen"},
+    "Tool": {"Common", "Surface", "Tool"},
+    "App": {"Common", "Surface", "Core", "Codegen", "Tool", "App"},
 }
 
 
-def module_name(path: pathlib.Path) -> str:
-    rel = path.relative_to(LIB).with_suffix("")
-    return "Compiler." + ".".join(rel.parts)
+def workspace_packages() -> list[tuple[str, pathlib.Path]]:
+    data = tomllib.loads((ROOT / "vuna.toml").read_text(encoding="utf-8"))
+    out = []
+    for rel in data["workspace"]["members"]:
+        pkg = ROOT / rel
+        manifest = tomllib.loads((pkg / "vuna.toml").read_text(encoding="utf-8"))
+        out.append((manifest["package"]["name"], pkg))
+    return out
+
+
+def module_name(pkg: pathlib.Path, path: pathlib.Path) -> str:
+    rel = path.relative_to(pkg / "lib").with_suffix("")
+    return ".".join(rel.parts)
 
 
 def layer_of(mod: str) -> str | None:
-    if mod == ENTRY:
+    if mod == "Apps.Main":
         return "App"
     if not mod.startswith("Compiler."):
         return None
@@ -47,18 +44,34 @@ def layer_of(mod: str) -> str | None:
 
 
 def check_layers() -> int:
-    mods: dict[str, tuple[str, pathlib.Path]] = {}
-    for p in sorted(LIB.rglob("*.vuna")):
-        m = module_name(p)
-        mods[m] = (layer_of(m), p)
-    for p in sorted(PKG.glob("apps/*.vuna")):
-        m = "Apps." + p.stem
-        mods[m] = (layer_of(m), p)
+    packages = workspace_packages()
+    pkg_by_dir = {pkg: name for name, pkg in packages}
+    mods: dict[str, tuple[str | None, pathlib.Path, str]] = {}
+    deps_declared: dict[str, set[str]] = {}
+    for name, pkg in packages:
+        deps_declared[name] = set()
+        mpath = pkg / "vuna.toml"
+        if mpath.exists():
+            data = tomllib.loads(mpath.read_text(encoding="utf-8"))
+            for sec in ("dependencies", "app-dependencies", "test-dependencies"):
+                for dep in data.get(sec, {}):
+                    deps_declared[name].add(dep)
+        lib = pkg / "lib"
+        if lib.exists():
+            for p in sorted(lib.rglob("*.vuna")):
+                m = module_name(pkg, p)
+                mods[m] = (layer_of(m), p, name)
+        apps = pkg / "apps"
+        if apps.exists():
+            for p in sorted(apps.glob("*.vuna")):
+                m = "Apps." + p.stem
+                mods[m] = (layer_of(m), p, name)
 
     deps: dict[str, set[str]] = defaultdict(set)
+    mod_pkg = {m: info[2] for m, info in mods.items()}
     problems: list[str] = []
     imp_re = re.compile(r"^(?:export\s+)?import\s+(?:qualified\s+)?([A-Za-z0-9_.]+)")
-    for mod, (layer, path) in mods.items():
+    for mod, (layer, path, owner) in mods.items():
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             m = imp_re.match(line.strip())
             if not m:
@@ -70,7 +83,12 @@ def check_layers() -> int:
             if dep not in mods:
                 problems.append(f"{path}:{lineno}: unknown compiler module '{dep}'")
                 continue
-            if dep_layer not in LAYERS[layer or "Base"]:
+            dep_owner = mod_pkg[dep]
+            if dep_owner != owner and dep_owner not in deps_declared[owner]:
+                problems.append(
+                    f"{path}:{lineno}: package '{owner}' imports '{dep}' from '{dep_owner}' without declaring dependency"
+                )
+            if dep_layer not in LAYERS[layer or "Common"]:
                 problems.append(
                     f"{path}:{lineno}: layer violation {layer} -> {dep_layer} ({dep})"
                 )
@@ -118,10 +136,11 @@ def check_layers() -> int:
             print("layer check failed: " + p, file=sys.stderr)
         return 1
     counts = defaultdict(int)
-    for layer, _ in mods.values():
-        counts[layer] += 1
+    for layer, _, _ in mods.values():
+        if layer:
+            counts[layer] += 1
     print(
         "compiler layers ok: "
-        + ", ".join(f"{k}={counts[k]}" for k in ("Base", "Surface", "Core", "Codegen", "Tool", "App"))
+        + ", ".join(f"{k}={counts[k]}" for k in ("Common", "Surface", "Core", "Codegen", "Tool", "App"))
     )
     return 0

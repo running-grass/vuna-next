@@ -1,0 +1,80 @@
+-- | Compiler-common utilities; generic helpers re-exported from Base.Util.
+
+import Base.Util
+export import Base.Util
+
+export sanitizeC name =
+  let out = arrayNew () in
+  let _ = sanitizeCGo name 0 (strLength name) out in
+  let s = cat out in
+  if strLength s == 0 then "x" else s
+
+export sanitizeCGo name i n out =
+  if i >= n then 0
+  else
+    let ch = strAt name i in
+    let ok = if ch >= 48 && ch <= 57 then 1 else if ch >= 65 && ch <= 90 then 1 else if ch >= 97 && ch <= 122 then 1 else if ch == 95 then 1 else 0 in
+    let piece = if ok == 1 then strFromCode ch else "_" in
+    let _ = arrayPush out piece in
+    sanitizeCGo name (i + 1) n out
+
+-- Replace '.' with '/' and append ".vuna".
+export moduleRelPath name =
+  let out = arrayNew () in
+  let _ = moduleRelPathGo name 0 (strLength name) out in
+  let _ = arrayPush out ".vuna" in
+  cat out
+
+export moduleRelPathGo name i n out =
+  if i >= n then 0
+  else
+    let ch = strAt name i in
+    let piece = if ch == 46 then "/" else strFromCode ch in
+    let _ = arrayPush out piece in
+    moduleRelPathGo name (i + 1) n out
+
+export octal3 b =
+  let d1 = b / 64 in
+  let d2 = (b / 8) % 8 in
+  let d3 = b % 8 in
+  "\\" ++ strFromInt d1 ++ strFromInt d2 ++ strFromInt d3
+
+export boolStr b = if b then "1" else "0"
+
+export arrayOf x =
+  let a = arrayNew () in
+  let _ = arrayPush a x in
+  a
+
+-- Shared small helpers (moved out of Main/Parser).
+export arrayOf1 a =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  x
+
+export arrayOf2 a b =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  let _ = arrayPush x b in
+  x
+
+export arrayOf3 a b c =
+  let x = arrayNew () in
+  let _ = arrayPush x a in
+  let _ = arrayPush x b in
+  let _ = arrayPush x c in
+  x
+
+export copyArrayRange arr start end out =
+  if start >= end then 0
+  else
+    let _ = arrayPush out (arrayGet arr start) in
+    copyArrayRange arr (start + 1) end out
+
+export isLowerIdent s =
+  let c = strAt s 0 in
+  c >= 97 && c <= 122
+
+export startsUpperIdent s =
+  let c = strAt s 0 in
+  if c >= 65 && c <= 90 then 1 else 0

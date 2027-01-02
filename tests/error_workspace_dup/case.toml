@@ -1,6 +1,0 @@
-[case]
-name = "error_workspace_dup"
-executor = "check-error"
-entry = "."
-expected = "expected.err"
-timeout = 30

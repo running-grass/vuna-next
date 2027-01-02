@@ -1,0 +1,11 @@
+[workspace]
+members = [
+  "packages/prelude",
+  "packages/base",
+  "packages/test",
+  "packages/compiler-common",
+  "packages/compiler-surface",
+  "packages/compiler-core",
+  "packages/compiler-codegen",
+  "packages/compiler",
+]

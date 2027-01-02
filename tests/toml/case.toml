@@ -1,7 +1,0 @@
-[case]
-name = "toml_parser"
-executor = "run"
-root = "../../packages/compiler"
-entry = "../../packages/compiler/tests/TomlTest.vuna"
-expected = "expected.out"
-timeout = 30

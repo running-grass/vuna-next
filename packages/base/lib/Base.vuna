@@ -1,0 +1,18 @@
+-- | Standard base library facade.
+
+export module Base.Container.Arena
+export module Base.Container.Array
+export module Base.Container.Borrow
+export module Base.Container.Map
+export module Base.Container.MutArray
+export module Base.Container.MutDynArray
+export module Base.Container.Queue
+export module Base.Container.Ref
+export module Base.Data.Bits
+export module Base.Data.List
+export module Base.Data.String
+export module Base.Data.Toml
+export module Base.Data.Vec
+export module Base.Effect.St
+export module Base.Mut
+export module Base.Util

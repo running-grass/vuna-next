@@ -1,6 +1,0 @@
-[case]
-name = "error_packages/01_undeclared_transitive"
-executor = "check-error"
-entry = "apps/Main.vuna"
-expected = "expected.err"
-timeout = 30

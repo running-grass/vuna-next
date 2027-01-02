@@ -1,0 +1,56 @@
+export type MutDynArray s a = Any
+
+export new : Unit -> Any
+new () = arrayNew ()
+
+export newWithCapacity : Any -> Unit -> Any
+newWithCapacity cap () = arrayNew ()
+
+export get : Any -> Any -> Any
+get m i = arrayGet m (natToInt i)
+
+export set : Any -> Any -> Any -> Unit
+set m i v =
+  let
+    _ = arraySet m (natToInt i) v
+  in Unit
+
+export push : Any -> Any -> Unit
+push m v =
+  let
+    _ = arrayPush m v
+  in Unit
+
+export size : Any -> Nat
+size m = natFromInt (arrayLength m)
+
+export clear : Any -> Unit
+clear m =
+  let
+    _ = arrayClear m
+  in Unit
+
+export freeze : Any -> Any
+freeze m = m
+
+makeBorrowView m idx =
+  let
+    a = arrayNew ()
+    _ = arrayPush a (\_ => arrayGet m idx)
+    _ = arrayPush a (\v => let _ = arraySet m idx v in Unit)
+  in a
+
+export withBorrowAt : Any -> Any -> Any -> Any
+withBorrowAt m i body = body (makeBorrowView m (natToInt i))
+
+export inoutAt : Any -> Any -> Any -> Any
+inoutAt m i body = body (makeBorrowView m (natToInt i))
+
+export withMutDynArrayPure : Any -> Any
+withMutDynArrayPure body = body (arrayNew ())
+
+export withMutDynArrayCapacityPure : Any -> Any -> Any
+withMutDynArrayCapacityPure cap body = body (arrayNew ())
+
+export withMutDynArray : Any -> Any
+withMutDynArray body = body (arrayNew ())

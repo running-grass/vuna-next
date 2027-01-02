@@ -25,23 +25,25 @@ ADT/record、依赖类型标准库、跨列索引覆盖）重写自身；完整 
 ## 目录
 
 ```text
-packages/compiler/            自举编译器包
-  vuna.toml                  包清单（[package] / [workspace] / 本地 path 依赖）
-  apps/Main.vuna             编译器入口 / CLI（Apps.Main）
-  lib/Compiler/Base/         通用工具 / 诊断 / fresh ID 计数
-  lib/Compiler/Surface/      Syntax / Fixity / Lexer / Parser / Loader / Manifest / Toml
-  lib/Compiler/Core/         core IR / Types / Effects / Resolve / Infer / ModuleCheck / ModuleResolve / Program / Specialize
-  lib/Compiler/Codegen/      Dce / FreeVars / Lambdas / Emit / Program / Split / Common
-  lib/Compiler/Tool/Test/    case.toml manifest / 发现 / 执行 / 报告
-  tests/                     编译器模块级测试程序（如 TomlTest / TomlErrorTest）
-runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c（B5 引用计数；含 B3 handler/续延运行时）
-prelude/Prelude.vuna      隐式导入的 Prelude（Unit / Bool / Maybe / List / Result / Nat / Fin / Vec 等）
-lib/Base/Compat.vuna      短期 Base 兼容层公共 helper（Base.* 重导出）
+vuna.toml                 [workspace] 成员声明
+packages/prelude/         隐式导入的 Prelude（lib/Prelude.vuna）
+packages/base/            标准基础库（Base.Util / Base.Data.* / Base.Container.* /
+                          Base.Effect.* / Base.Mut；含 Base.Data.Toml）
+packages/test/            顶层测试基础设施包（Test.Manifest / Types / Runner /
+                          Process / Executors）
+packages/compiler-common/ Compiler.Common.Util / Ids（编译器专用公共工具、ID 计数）
+packages/compiler-surface/ Compiler.Surface.*（Syntax / Fixity / Lexer / Parser /
+                          Loader / Manifest）
+packages/compiler-core/   Compiler.Core.*（core IR / Types / Effects / Resolve /
+                          Infer / ModuleCheck / ModuleResolve / Program / Specialize）
+packages/compiler-codegen/ Compiler.Codegen.*（Dce / FreeVars / Lambdas / Emit /
+                          Program / Split / Common）
+packages/compiler/        apps/Main.vuna（CLI）、lib/Compiler/Tool/Test/Driver.vuna
+                          及各包/distributed 测试夹具
+runtime/                  最小 C 运行时 vn_rt.h / vn_rt.c
 examples/                 hello 等示例
-tests/                    声明式 case.toml 夹具与 golden/错误输出（由 scripts/vn.py test 驱动）
-seed/c/                   当前编译器生成的 8 组 split C（vn_split.h + vn_0..vn_7.c，提交进 git）
-seed/bin/                 本地编译出的 seed 二进制（gitignore）
-scripts/                  仓库管理 CLI vn.py（build-seed / check-selfhost / update-seed / compile-split-c / test / check-layers / perf）与共享实现 vnlib/
+seed/c/                   自举 C 产物（8 组 split C，提交进 git）
+scripts/                  仓库管理 CLI vn.py 与共享实现 vnlib/
 ```
 
 ## 流水线
@@ -180,7 +182,7 @@ B2 在自举编译器内部实现了一个面向当前子集的静态类型检�
   元组、记录、嵌套构造子以及字面量配合通配兜底；缺少分支报错。
 - **类型错误**：不匹配、记录缺字段/未知更新字段、非穷尽匹配、字符串插值
   非 String/Int、条件非 Bool、运算符类型错误等都会在编译期报错。负例位于
-  `tests/errors/`，`scripts/vn.py test` 会同时运行正例与负例。
+  `packages/<pkg>/tests/check_errors/`，`scripts/vn.py test` 会同时运行正例与负例。
 - **Gradual 边界（B2 临时策略）**：没有类型签名的顶层定义（以及 `axiom`）在
   B2 中视为动态 `Any`，不检查其函数体（否则当前用结构化记录/数组编写的自举
   编译器自身无法通过）；`arrayGet` / `mapGet` 等动态原语也返回/接受 `Any`。
@@ -380,7 +382,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 
 ### 验证与性能
 
-- 新增 `tests/cases/12_b5_rc.vuna` 覆盖记录更新、闭包捕获、列表/递归与临时分配；
+- 新增 `packages/compiler-codegen/tests/run/refcount.vuna` 覆盖记录更新、闭包捕获、列表/递归与临时分配；
   全部 37/37 测试在 seed1/seed2 通过。
 - 额外用 ASan/UBSan 编译非 effect 测试（`ASAN_OPTIONS=detect_leaks=0`）：未发现
   use-after-free/非法访问；LeakSanitizer 只报告少量进程级静态根（零参构造子全局，
@@ -407,24 +409,24 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 ### 前端语法补全
 
 - **嵌套块注释**：支持 `{- ... -}`，可嵌套；跨行注释保持行列号正确。未闭合报
-  `unterminated block comment`（负例 `tests/errors/24_unterminated_block_comment.vuna`）。
+  `unterminated block comment`（负例 `packages/compiler-surface/tests/check_errors/unterminated_block_comment.vuna`）。
 - **三引号多行字符串**：`"""..."""` 允许跨行，支持普通字符串的转义与 `${expr}`
   插值；未闭合报 `unterminated triple-quoted string literal`
-  （负例 `tests/errors/25_unterminated_triple_string.vuna`）。正例见
-  `tests/cases/13_b6_syntax.vuna`。
+  （负例 `packages/compiler-surface/tests/check_errors/unterminated_triple_string.vuna`）。正例见
+  `packages/compiler-surface/tests/check/syntax.vuna`。
 - **带 `'` 的标识符**：首字符仍为字母/下划线，后续允许 `'`（如 `prime'`）。
 - **Backtick 中缀**（第二阶段）：``x `f` y`` 左结合、优先级 8（高于 `* / %`），
   脱糖为普通应用 `f x y`；支持限定名（如 ``x `Mod.f` y``）。正例
-  `tests/cases/15_b6_backtick.vuna`。
+  `packages/compiler-surface/tests/check/backtick.vuna`。
 - **`where` 局部绑定**（第三阶段）：函数子句体后可用缩进 `where` 块定义局部绑定
   （单行或缩进函数体均支持，绑定语义同 `let`，可引用函数参数，按顺序求值）；正例
-  `tests/cases/17_b6_where.vuna`。
+  `packages/compiler-surface/tests/check/where.vuna`。
 - **字面量扩展**（第三阶段）：整数字面量支持下划线分隔与 `0x`/`0b`/`0o` 进制前缀；
-  字符转义追加 `\a \b \f \v`；正例 `tests/cases/18_b6_literals.vuna`。
+  字符转义追加 `\a \b \f \v`；正例 `packages/compiler-surface/tests/check/integer_literals.vuna`。
 - **自定义符号运算符与 fixity**（第四阶段）：声明 `infixl`/`infixr`/`infix` 优先级
   （0–9，支持逗号分隔多个运算符），定义写为 `(<+>) : T` / `(<+>) a b = ...`；
   自定义运算符按声明优先级与结合性解析并脱糖为普通函数应用；未声明时默认
-  `infixl 9`。正例 `tests/cases/20_b6_operators.vuna`。
+  `infixl 9`。正例 `packages/compiler-surface/tests/check/operators.vuna`。
 - **Type class / instance / deriving**（第五阶段）：
   - `class C a where` 带缩进方法签名；`instance C T where` 带缩进方法子句；
   - 方法调用在类型检查期按第一个参数的具体类型查找 `gInstances` 中的实例，
@@ -435,15 +437,15 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `Eq`/`Show` 类及 `Int`/`String`/`Bool`/`Unit` 实例；
   - 基础实现（第五阶段）；第十五阶段扩展了运算符方法名、多约束、父类约束、
     参数化类型构造子实例头与泛型单态化，详见第十五阶段；
-  - 正例 `tests/cases/21_b6_typeclasses.vuna`、`tests/cases/30_typeclass_mono.vuna`。
+  - 正例 `packages/compiler-core/tests/check/typeclasses.vuna`、`packages/compiler-core/tests/check/typeclass_monomorphism.vuna`。
 - **命名字段构造子 `C@{...}`**（第六阶段）：
   - `data` 构造子声明可写 `C@{ x : T1, y : T2 } : R`，运行时仍按字段顺序存储；
   - 表达式 `C@{ y = ..., x = ... }` 按声明字段名重排为位置参数，记录类型也支持
     `R@{ x = ..., y = ... }` 构造；模式 `C@{ x = p, .. }` / `R@{ x = p, .. }`
     支持部分字段与 `..` 开模式，未给字段补通配；
-  - 正例 `tests/cases/22_b6_named_fields.vuna`。
+  - 正例 `packages/compiler-surface/tests/check/named_fields.vuna`。
 - **括号内布局块**（第七阶段）：支持 `println (case x of\n  A => ...\n  B => ...)`、
-  括号内多行 `let ... in ...`；正例 `tests/cases/23_b6_paren_layout.vuna`。
+  括号内多行 `let ... in ...`；正例 `packages/compiler-surface/tests/check/paren_layout.vuna`。
 - **`impossible`、pattern guards、表达式类型标注**（第八阶段）：
   - `impossible` 可作为函数子句或 `case` 分支体；类型检查验证该模式与期望类型/索引
     不相容（利用构造子返回索引的 `tyCompatible`），可达分支写 `impossible` 报
@@ -454,8 +456,8 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     Prelude 导出 `otherwise = True`；
   - 括号表达式支持类型标注 `(expr : Type)`（新增 `EAnnot`/`RAnnot`，类型检查
     统一标注类型并返回标注类型）；
-  - 正例 `tests/cases/24_b6_guards_impossible.vuna`、负例
-    `tests/errors/26_impossible_reachable.vuna`。
+  - 正例 `packages/compiler-core/tests/check/guards_impossible.vuna`、负例
+    `packages/compiler-core/tests/check_errors/impossible_reachable.vuna`。
 - **effect 参数、跨模块 effect、一等 handler**（第九阶段）：
   - `effect name params...` 接受零个或多个参数（也支持括号逗号形式），参数作为类型
     变量参与操作签名；当前行标签仍按 effect 名称匹配（参数化行标签如 `state Int`
@@ -467,7 +469,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `(Unit ->{handled | r} a) ->{r} b`；`with h comp` 将计算 `comp` 作为 thunk 传入
     handler 值并执行；handler 值是普通闭包，可绑定/传递；
   - 新增加速器包测试 `tests/packages/effects/`（库中导出带参数的 `state a` effect，
-    app 导入 `ask` 并使用 handler 字面量/with）和 `tests/cases/25_b6_effects.vuna`。
+    app 导入 `ask` 并使用 handler 字面量/with）和 `packages/compiler-core/tests/check/effects_handlers.vuna`。
 - **Char / Float / 完整转义**（第十阶段）：
   - `Char`：字符字面量 `'a'`、转义 `\'`、`\n`、`\t`、`\r`、`\a`、`\b`、`\f`、`\v`、
     `\0`、`\\`、`\"`、`\xNN`、`\uXXXX`；运行时独立 `K_CHAR` 对象，支持 Char
@@ -478,7 +480,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     `strFromFloat`、`strToFloat`；
   - 字符串转义扩展支持 `\xNN` 与 `\uXXXX`（UTF-8 编码）；Prelude 增加
     `Eq`/`Show` 的 `Char`/`Float` 实例；
-  - 正例 `tests/cases/26_b6_char_float.vuna`、`tests/cases/27_b6_float_match.vuna`。
+  - 正例 `packages/compiler-codegen/tests/run/char_float.vuna`、`packages/compiler-core/tests/check/float_patterns.vuna`。
 - **类型别名、Sigma、等式与类型层归约**（第十一阶段）：
   - `type Name params = Type`（支持括号参数与普通参数），别名展开在 `applyTypeInfo`
     中按参数替换；可导出/导入；
@@ -490,8 +492,8 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
   - 类型层归约：`Plus`/`Add`/`plus`/`addNat` 在 `Zero`/`Succ` 上做定义性归约，
     `tyUnify`/`tySubsume`/`tyCompatible` 先归一化；Prelude 新增
     `vappend : Vec m a -> Vec n a -> Vec (Plus m n) a`；
-  - 正例 `tests/cases/28_b6_alias_sigma_eq.vuna`，负例
-    `tests/errors/27_bad_refl.vuna`（`Zero = Succ Zero` 的 `refl` 被拒绝）。
+  - 正例 `packages/compiler-core/tests/check/alias_sigma_eq.vuna`，负例
+    `packages/compiler-core/tests/check_errors/bad_refl.vuna`（`Zero = Succ Zero` 的 `refl` 被拒绝）。
 - **Bench 兼容与短期 `Base` 兼容层**（第十二阶段）：
   - `handle comp { fun/ctl ... -> ... }` 花括号 handler 语法已支持；
   - 函数值绑定 `f : () ->{r} T; f = e`（包括 `main = e` 与 thunk 式定义）按
@@ -509,19 +511,19 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
     的 short-term 兼容；
   - 简短类型类补强：实例头支持记录类型、`Eq` 的 `==` 方法别名、少数无具体静态类型
     的方法调用退化为运行时按值类型动态派发（`classes` 用例）；
-  - 新增 `lib/Base*` 短期兼容层（`Base`、`Base.Data.Bits/List/Vec`、
+  - 新增 `Base` 标准基础库（`Base`、`Base.Data.Bits/List/Vec`、
     `Base.Container.Array/Map/Queue/Ref/Borrow/MutArray/MutDynArray/Arena`、
     `Base.Effect.St`、`Base.Mut`），用 vuna-next 语法实现 vuna `Base` 的 API 子集；
     运行 vuna bench 时用 `--root` 指向仓库根（跨包 helper 需放入 `<root>/lib/CrossPkg/`）；
   - 当时 vuna bench 93 个程序中对 golden 通过 **91/93**；剩余 `class_num` 与
     `class_hkt` 已在第十五阶段通过单态化类型类支持补齐，现为 **93/93**；
-  - 正例新增 `tests/cases/29_bench_compat.vuna`（花括号 handler、`newtype =`、
+  - 正例新增 `packages/compiler-codegen/tests/run/bench_compat.vuna`（花括号 handler、`newtype =`、
     互递归尾调用、多行调用参数、`Nat` 运行时）。
 - **编译规模优化与源码渐进切分**（第十三阶段）：
   - Prelude 精简：纯 bench 兼容字符串/列表操作（`strConcatMany`/`substring`/`repeat`/
     `startsWith`/`endsWith`/`trim`/`split`/`lines`/`unlines`/`join`/`concatMap`/
     `sortBy`/`mergeSort`/`range`/`MkUnit`/`Hashable`）移至
-    `lib/Base/Compat.vuna`，各 `lib/Base*` 模块通过 `export module Base.Compat`
+    `packages/base/lib/Base`，各 `lib/Base*` 模块通过 `export module Base.Compat`
     重导出；无 import 旧 bench 需要的 `toInt`/`plus`/`fromIntClamp`/`parseIntOr`/
     `parseNat` 仍留在 Prelude；
   - 代码生成可达性裁剪（DCE）：从 `main` 实体出发遍历已解析 IR，只发射可达的顶层
@@ -567,7 +569,7 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 - 仍待补充的前端特性：括号内 `handle` 布局、`case` 分支 guards、完整等式消除/rewrite、
   通用类型层函数定义与归约、多参数类型类/条件实例/字典传递等（见 B4 已知边界）。
 
-### 标准库扩充（`prelude/Prelude.vuna`）
+### 标准库扩充（`packages/prelude/lib/Prelude.vuna`）
 
 - 依赖类型：`Nat`（`Zero`/`Succ`）、`Fin`（`FZero`/`FSucc`）、
   `Vec`（`VNil`/`VCons`），以及通过 B4 类型/覆盖/终止检查的：
@@ -578,12 +580,12 @@ B5 用 **owned/borrow 所有权约定 + 引用计数** 取代“只 malloc 不�
 - 第二阶段追加：`fromMaybe`、`isJust`、`isNothing`、`mapMaybe`、`bindMaybe`、
   `mapResult`、`bindResult`、`zip`、`zipWith`、`flatMap`、`takeWhile`、`dropWhile`、
   `last`、`init`、`finToNat`、`vtoList`、`vfoldl`、`vzip`（正例
-  `tests/cases/16_b6_stdlib2.vuna`）。
+  `packages/compiler-core/tests/check/stdlib_vec_fin.vuna`）。
 - 第三阶段追加：`all`、`any`、`sum`、`product`、`lookup`（正例
-  `tests/cases/19_b6_stdlib3.vuna`）。
-- 模块内本地声明仍会遮蔽 Prelude 同名声明（例如 `tests/cases/11_qtt_vec.vuna`
+  `packages/compiler-core/tests/check/stdlib_more.vuna`）。
+- 模块内本地声明仍会遮蔽 Prelude 同名声明（例如 `packages/compiler-core/tests/check/qtt_vec.vuna`
   自己定义 `Nat`/`Vec` 仍可编译）。
-- 正例 `tests/cases/14_b6_stdlib.vuna` 覆盖上述标准库（包括 `index`/`vzipWith`）。
+- 正例 `packages/compiler-core/tests/check/stdlib_list_maybe.vuna` 覆盖上述标准库（包括 `index`/`vzipWith`）。
 - **跨列索引覆盖检查**：穷尽检查为每个构造子分支克隆全部剩余列类型，再统一构造子
   返回索引与第 0 列；索引约束会传播到后续依赖列（如 `Fin n` 与 `Vec n a` 共享
   `n`），因此 `index` 与 `vzipWith` 的依赖模式匹配能通过覆盖检查。
@@ -694,7 +696,7 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 
 ./seed/bin/vuna-seed check examples/hello.vuna
 ./seed/bin/vuna-seed check packages/compiler --root packages/compiler
-./seed/bin/vuna-seed check tests/cases
+./seed/bin/vuna-seed check packages/compiler-core/tests/check
 ./seed/bin/vuna-seed run examples/hello.vuna
 
 ./seed/bin/vuna-seed build examples/hello.vuna -o /tmp/hello
@@ -711,7 +713,7 @@ lambda）。零参原语按 vuna 习惯写 `()` 作为唯一实参。
 `emit-c <entry> [-o path] [--root dir] [--prelude path] [--split N]`
 与 `test <dir|case.toml> [--only substr] [--name id] [--list] [--timeout secs] [--compiler path] [build options]`；
 从仓库根目录运行，
-默认 `prelude/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
+默认 `packages/prelude/lib/Prelude.vuna` 与 `runtime`，模块从 `<root>/lib/...` 读取。
 `test` 扫描目录下的 `case.toml`（单 case 或 `[family]` 模板）并执行声明式用例：
 `check` / `check-error` 只做类型/效应检查（负例不生成 C、不调用 `cc`），
 `build-error` 检查构建期失败，`emit-c` 检查 C 生成，`run` / `package` 构建并运行比对
@@ -759,8 +761,8 @@ Python 包装层先用 `--list` 取得用例名，再用 `ThreadPoolExecutor` + 
 | 阶段 | 内容 |
 |---|---|
 | B1（已完成，stage0 已删除） | 用 Bootstrap 子集重写编译器（`packages/compiler/apps/Main.vuna`），自举固定点（生成 C 一致），生成的 C 提交到 `seed/c/` |
-| B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `tests/errors/` |
+| B2（已完成） | 自举后实现基础类型检查：完整类型 AST、带签名定义检查、ADT / 记录 / 泛型、穷尽匹配；负例测试在 `packages/<pkg>/tests/check_errors/` |
 | B3（已完成） | Koka 式效应系统：效应行与行多态、`effect` 声明、`handle` handler、一次性续延运行时；正负例与运行时错误测试 |
-| B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `tests/cases/11_qtt_vec.vuna` 与 `tests/errors/17..23` |
+| B4（已完成） | Idris2 式 QTT + 依赖类型：多重量/擦除检查、依赖 Pi、归纳族、索引覆盖、结构终止检查；正负例测试在 `packages/compiler-core/tests/check/qtt_vec.vuna` 与 `packages/<pkg>/tests/check_errors/17..23` |
 | B5（已完成） | 无 GC 内存：owned/borrow 引用计数、作用域 drop（Perceus 风格 RC）、`rt_init` 栈空间、B4/B5 性能基线 `docs/performance.md`；ASan 验证无 UAF |
 | B6（进行中，1–8 语法补齐全部完成） | 第一阶段：嵌套块注释/三引号多行字符串/`'` 标识符，Prelude `Nat`/`Fin`/`Vec` 与列表工具、跨列索引覆盖，编译器 kind/token typed ADT/record 重写，seed 锚点切到新 C 固定点；第二阶段：backtick 中缀、更多列表/Maybe/Result/Fin/Vec 组合子、`HandlerKind` typed ADT；第三阶段：`where` 局部绑定、整数字面量进制/下划线、`all`/`any`/`sum`/`product`/`lookup`、B6 编译性能基线；第四阶段：自定义符号运算符与 fixity 声明；第五阶段：`class`/`instance`/`deriving`、内建 `showValue` 与 Prelude `Eq`/`Show`；第六阶段：`C@{...}` 命名字段构造子/模式与记录命名构造；第七阶段：括号内 `case`/`let` 布局块；第八阶段：`impossible`、pattern guards、`(e : T)` 类型标注；第九阶段：effect 参数、跨模块 effect 导出/导入、一等 handler 与 `with`、限定操作名；第十阶段：Char/Float 类型与字面量、完整转义、`strToFloat`/字符浮点内建与实例；第十一阶段：类型别名、Sigma 展开、等式类型/`refl`、`Plus` 定义性归约与 `vappend`、B6 最终性能基线；第十二阶段：花括号 handler、Unit 函数值绑定、跨行续行、Nat 64-bit 运行时、互递归 trampoline、短期 `Base` 兼容层，bench 91/93；第十三阶段：Base 兼容 helper 移出 Prelude、代码生成可达性裁剪（DCE）、编译器源码渐进拆分为 Ast/Util/State/Lexer/Parser 模块；第十四阶段：生成 C 按少量粗粒度组切分并行编译（`--split N`，项目默认 8 组，`--split 0` 单文件），4 组编译编译器 wall 11.5 s → 4.07 s；第十五阶段：类型类约束/父类、运算符与整数字面量重载、HKT `TyApp`、单态化特化，Prelude 补齐 `Num`/`Ord`/`FromInt`/`Functor`/`Applicative`/`Monad` 及 `Maybe`/`List` 实例，bench 93/93、测试 60/60；第十六阶段开始 0.2 正式化：加入 `$` 应用链、`do` 块与 `export module ... as`，并支持单态定义中类方法/`>>=` 的单态化重写，测试 62/62。后续：括号内 handle 布局、完整 rewrite/等式消除、通用类型层函数、完整类型类字典/运算符重载/HKT 与更多前端/标准库细节、继续拆分 Loader/Resolver/TypeChecker/Codegen 与生成 C 按模块切分、编译器完整 typed 重写 |

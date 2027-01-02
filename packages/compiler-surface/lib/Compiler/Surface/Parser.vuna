@@ -1,0 +1,2362 @@
+import Compiler.Common.Util
+import Compiler.Surface.Fixity
+import Compiler.Surface.Ast
+import Compiler.Surface.Lexer
+import Compiler.Surface.Syntax
+-- | Parser (extracted from Main.vuna).
+
+
+-- ---------------------------------------------------------------
+-- Parser
+-- ---------------------------------------------------------------
+
+-- Parser state slots: 0 tokens, 1 pos, 2 lineBroken, 3 filename
+export makePs () =
+  let a = arrayNew () in
+  let _ = arrayPush a (arrayNew ()) in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a 0 in
+  a
+
+export gPs = makePs ()
+
+export pget idx = arrayGet gPs idx
+export pset idx val = arraySet gPs idx val
+
+export pcur () = arrayGet (pget 0) (pget 1)
+
+export ppeek off =
+  let tokens = pget 0 in
+  let idx = pget 1 + off in
+  if idx >= arrayLength tokens then
+    arrayGet tokens (arrayLength tokens - 1)
+  else arrayGet tokens idx
+
+export padvance () =
+  let t = pcur () in
+  let _ = if t.tk == TkNewline then pset 2 1 else 0 in
+  let _ = pset 1 (pget 1 + 1) in
+  t
+
+export pskipNewlines () =
+  if (pcur ()).tk == TkNewline then
+    let _ = padvance () in
+    pskipNewlines ()
+  else 0
+
+export psetLineBroken v = pset 2 v
+
+export perr msg =
+  let t = pcur () in
+  fail (pget 3 ++ ":" ++ strFromInt t.tl ++ ":" ++ strFromInt t.tc ++ ": " ++ msg)
+
+export describeTok t =
+  if t.tk == TkEof then "end of file"
+  else if t.tk == TkNewline then "end of line"
+  else if t.tk == TkIndent then "indent"
+  else if t.tk == TkDedent then "dedent"
+  else if t.tk == TkIntLit then strFromInt (tokInt t)
+  else if t.tk == TkStringLit then showValue (tokParts t)
+  else if t.tk == TkCharLit then showValue (tokChar t)
+  else if t.tk == TkFloatLit then tokFloat t
+  else tokStr t
+
+export isSym s =
+  let t = pcur () in
+  t.tk == TkSym && tokStr t == s
+
+export isKw s =
+  let t = pcur () in
+  t.tk == TkIdent && tokStr t == s
+
+export acceptSym s =
+  if isSym s then
+    let _ = padvance () in
+    1
+  else 0
+
+export acceptKw s =
+  if isKw s then
+    let _ = padvance () in
+    1
+  else 0
+
+export expectSym s =
+  if isSym s then padvance ()
+  else perr ("expected '" ++ s ++ "', got " ++ describeTok (pcur ()))
+
+export expectKw s =
+  if isKw s then padvance ()
+  else perr ("expected '" ++ s ++ "', got " ++ describeTok (pcur ()))
+
+export expectIdent () =
+  let t = pcur () in
+  if t.tk == TkIdent then
+    let _ = padvance () in
+    tokStr t
+  else
+    perr ("expected identifier, got " ++ describeTok t)
+
+export describeTokStr t = if t.tk == TkEof then "end of file" else if t.tk == TkNewline then "end of line" else if t.tk == TkIndent then "indent" else if t.tk == TkDedent then "dedent" else if t.tk == TkIntLit then strFromInt (tokInt t) else "token"
+
+export expectNewlineOpt () =
+  if (pcur ()).tk == TkNewline then padvance ()
+  else if (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then 0
+  else 0
+
+export pExprStart () =
+  let _ = pset 2 0 in
+  pExpr 0
+
+-- ---------------- pattern parser ----------------
+
+export patAtomStart () =
+  let t = pcur () in
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
+  else if t.tk == TkIdent then
+    if isStopKeyword (tokStr t) then 0 else 1
+  else if t.tk == TkSym then
+    if tokStr t == "(" || tokStr t == "[" || tokStr t == "{" then 1 else 0
+  else 0
+
+export isStopKeyword s =
+  s == "then" || s == "else" || s == "in" || s == "of" || s == "where" || s == "deriving" || s == "as" || s == "qualified"
+
+export isReservedWord s =
+  isStopKeyword s || s == "if" || s == "let" || s == "case" || s == "data" || s == "record" || s == "newtype" || s == "import" || s == "export" || s == "module" || s == "axiom" || s == "class" || s == "instance" || s == "effect" || s == "handler" || s == "handle" || s == "forall" || s == "infixl" || s == "infixr" || s == "infix" || s == "type" || s == "deriving" || s == "impossible" || s == "with" || s == "return" || s == "fun" || s == "ctl" || s == "linear" || s == "final" || s == "do"
+
+export parsePat () =
+  let p = parsePatCon () in
+  if isSym "::" then
+    let _ = padvance () in
+    let rest = parsePat () in
+    PCons p rest
+  else p
+
+export parsePatCon () =
+  let t = pcur () in
+  if t.tk == TkIdent && tokStr t == "_" then
+    let _ = padvance () in
+    if isSym "@" then
+      let _ = padvance () in
+      let inner = parsePatCon () in
+      PAs "_" inner
+    else PWild
+  else if t.tk == TkIdent && isLowerIdent (tokStr t) && not (isReservedWord (tokStr t)) then
+    let _ = padvance () in
+    if isSym "@" then
+      let _ = padvance () in
+      let inner = parsePatCon () in
+      PAs (tokStr t) inner
+    else PVar (tokStr t)
+  else if t.tk == TkIdent then
+    let name = parseQualifiedName () in
+    if isSym "@" then parseNamedConPat name
+    else if isSym "{" && startsUpperIdent name == 1 then parseNamedRecordPat name
+    else
+      let args = arrayNew () in
+      let _ = parsePatConArgs args in
+      PCon name args
+  else parsePatAtom ()
+
+export parseNamedConPat name =
+  let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let openBox = arrayNew () in
+  let _ = arrayPush openBox False in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedConPatFields fields openBox in
+      expectSym "}"
+  in
+  PNamedCtor name fields (arrayGet openBox 0)
+
+export parseNamedRecordPat name =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let openBox = arrayNew () in
+  let _ = arrayPush openBox False in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedConPatFields fields openBox in
+      expectSym "}"
+  in
+  PNamedCtor name fields (arrayGet openBox 0)
+
+export parseNamedConPatFields fields openBox =
+  if isSym "}" then 0
+  else if acceptSym ".." == 1 then
+    let _ = arraySet openBox 0 True in
+    0
+  else
+    let label = expectIdent () in
+    let pat = if acceptSym "=" == 1 then parsePat () else PVar label in
+    let _ = arrayPush fields (MkNamedPatField label pat) in
+    if acceptSym "," == 1 then parseNamedConPatFields fields openBox else 0
+
+export parsePatConArgs args =
+  if patAtomStart () == 1 then
+    let a = parsePatAtom () in
+    let _ = arrayPush args a in
+    parsePatConArgs args
+  else 0
+
+export parseQualifiedName () =
+  let first = expectIdent () in
+  parseQualifiedNameRest first
+
+export parseQualifiedNameRest acc =
+  if isSym "." && (ppeek 1).tk == TkIdent then
+    let _ = padvance () in
+    let nxt = expectIdent () in
+    parseQualifiedNameRest (acc ++ "." ++ nxt)
+  else acc
+
+export parsePatAtom () =
+  let t = pcur () in
+  if t.tk == TkIntLit then
+    let _ = padvance () in
+    PInt (tokInt t)
+  else if t.tk == TkCharLit then
+    let _ = padvance () in
+    PChar (tokChar t)
+  else if t.tk == TkFloatLit then
+    let _ = padvance () in
+    PFloat (tokFloat t)
+  else if t.tk == TkStringLit then
+    let _ = padvance () in
+    PString (joinLiteralParts (tokParts t))
+  else if t.tk == TkIdent && tokStr t == "_" then
+    let _ = padvance () in
+    PWild
+  else if t.tk == TkIdent then
+    if isLowerIdent (tokStr t) && not (isReservedWord (tokStr t)) then
+      let _ = padvance () in
+      if isSym "@" then
+        let _ = padvance () in
+        let inner = parsePatAtom () in
+        PAs (tokStr t) inner
+      else PVar (tokStr t)
+    else
+      let name = parseQualifiedName () in
+      if isSym "@" then parseNamedConPat name
+      else if isSym "{" && startsUpperIdent name == 1 then parseNamedRecordPat name
+      else PCon name (arrayNew ())
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then PUnit
+    else
+      let first = parsePat () in
+      if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = parsePatTupleRest items in
+        let _ = expectSym ")" in
+        PTuple items
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "[" then
+    let _ = padvance () in
+    let items = arrayNew () in
+    let _ = if isSym "]" then 0 else parsePatListRest items in
+    let _ = expectSym "]" in
+    PList items
+  else if isSym "{" then
+    parseRecordPat ()
+  else
+    perr ("expected pattern, got " ++ describeTok t)
+
+export joinLiteralParts parts =
+  let out = arrayNew () in
+  let _ = joinLiteralPartsGo parts 0 (arrayLength parts) out in
+  cat out
+
+export joinLiteralPartsGo parts i n out =
+  if i >= n then 0
+  else
+    case arrayGet parts i of
+      RawText text =>
+        let _ = arrayPush out text in
+        joinLiteralPartsGo parts (i + 1) n out
+      RawInterpSource _ => fail "string interpolation is not allowed in patterns"
+
+export parsePatTupleRest items =
+  let _ = arrayPush items (parsePat ()) in
+  if acceptSym "," == 1 then parsePatTupleRest items else 0
+
+export parsePatListRest items =
+  let _ = arrayPush items (parsePat ()) in
+  if acceptSym "," == 1 then parsePatListRest items else 0
+
+export parseRecordPat () =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let isOpen = arrayNew () in
+  let _ = arrayPush isOpen False in
+  if acceptSym "}" == 1 then
+    PRecord fields False
+  else
+    let _ = parseRecordPatFields fields isOpen in
+    let _ = expectSym "}" in
+    PRecord fields (arrayGet isOpen 0)
+
+export parseRecordPatFields fields isOpen =
+  if isSym ".." then
+    let _ = padvance () in
+    arraySet isOpen 0 True
+  else
+    let label = expectIdent () in
+    let pat = if acceptSym "=" == 1 then parsePat () else PVar label in
+    let _ = arrayPush fields (MkNamedPatField label pat) in
+    if acceptSym "," == 1 then parseRecordPatFields fields isOpen else 0
+
+-- ---------------- expression parser ----------------
+
+export baseOpPrec op =
+  if op == "$" then 0
+  else if op == ">>=" then 1
+  else if op == "||" then 1
+  else if op == "&&" then 2
+  else if op == "==" || op == "!=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 3
+  else if op == "::" then 4
+  else if op == "++" then 5
+  else if op == "+" || op == "-" then 6
+  else if op == "*" || op == "/" || op == "%" then 7
+  else 0 - 1
+
+export isReservedOp op =
+  op == "(" || op == ")" || op == "[" || op == "]" || op == "{" || op == "}" || op == "," || op == "." || op == ":" || op == "=" || op == "|" || op == "@" || op == "\\" || op == "->" || op == "=>" || op == ".." || op == "`"
+
+export operatorPrec op =
+  let base = baseOpPrec op in
+  if base >= 0 then base
+  else if mapHas gFixities op then (mapGet gFixities op 0) / 4
+  else 9
+
+export operatorAssoc op =
+  if op == "$" then 1
+  else if op == "::" then 1
+  else if op == ">>=" then 1
+  else if mapHas gFixities op then (mapGet gFixities op 0) % 4
+  else 0
+
+export pExpr minPrec =
+  let lhs = pUnary () in
+  pExprLoop lhs minPrec
+
+export isContOpToken t =
+  t.tk == TkSym && tokStr t != "`" && not (isReservedOp (tokStr t))
+
+export pExprLoop lhs minPrec =
+  if pget 2 == 1 then lhs
+  else
+    let t = pcur () in
+    if t.tk == TkNewline && (ppeek 1).tk == TkIndent && isContOpToken (tokenAt (pget 1 + 2)) then
+      let _ = padvance () in
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let _ = pset 4 (pget 4 + 1) in
+      pExprLoop lhs minPrec
+    else if t.tk == TkNewline && isContOpToken (ppeek 1) then
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      pExprLoop lhs minPrec
+    else if pget 4 > 0 && t.tk == TkNewline && (ppeek 1).tk == TkDedent then
+      let _ = padvance () in
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let _ = pset 4 (pget 4 - 1) in
+      pExprLoop lhs minPrec
+    else if pget 4 > 0 && t.tk == TkDedent then
+      let _ = padvance () in
+      let _ = pset 4 (pget 4 - 1) in
+      pExprLoop lhs minPrec
+    else if t.tk == TkSym && tokStr t == "`" && 8 >= minPrec then
+      let _ = padvance () in
+      let fname = parseQualifiedName () in
+      let _ = expectSym "`" in
+      let rhs = pExpr 9 in
+      let fnNode = EVar fname in
+      let app1 = EApp fnNode (arrayOf lhs) in
+      let node = EApp app1 (arrayOf rhs) in
+      pExprLoop node minPrec
+    else if t.tk == TkSym && not (isReservedOp (tokStr t)) && operatorPrec (tokStr t) >= minPrec then
+      let op = tokStr t in
+      let prec = operatorPrec op in
+      let _ = padvance () in
+      let nextPrec = if operatorAssoc op == 1 then prec else prec + 1 in
+      let rhs = pExpr nextPrec in
+      let node =
+        if op == "$" then
+          appendDollarArg lhs rhs
+        else if op == "::" then
+          ECons lhs rhs
+        else if baseOpPrec op >= 0 then
+          EBinOp (if op == "/=" then "!=" else op) lhs rhs
+        else
+          let fnNode = EVar op in
+          let app1 = EApp fnNode (arrayOf lhs) in
+          EApp app1 (arrayOf rhs)
+      in pExprLoop node minPrec
+    else lhs
+
+export appendDollarArg lhs rhs =
+  case lhs of
+    EApp fn args =>
+      let newArgs = arrayNew () in
+      let _ = copyArrayRange args 0 (arrayLength args) newArgs in
+      let _ = arrayPush newArgs rhs in
+      EApp fn newArgs
+    _ =>
+      let one = arrayNew () in
+      let _ = arrayPush one rhs in
+      EApp lhs one
+
+export pUnary () =
+  if isSym "-" then
+    let _ = padvance () in
+    let operand = pUnary () in
+    EUnary "-" operand
+  else pApplication ()
+
+export argStart () =
+  let t = pcur () in
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
+  else if t.tk == TkIdent then
+    if isReservedWord (tokStr t) then 0 else 1
+  else if t.tk == TkSym then
+    if tokStr t == "(" || tokStr t == "[" || tokStr t == "{" then 1 else 0
+  else 0
+
+export pApplication () =
+  let fn = pPostfix () in
+  let args = arrayNew () in
+  let _ = pAppArgs args in
+  let _ = pIndentedAppArgs args in
+  if arrayLength args > 0 then
+    EApp fn args
+  else fn
+
+export isContinuationArgTok t =
+  if t.tk == TkIntLit || t.tk == TkStringLit || t.tk == TkCharLit || t.tk == TkFloatLit then 1
+  else if t.tk == TkIdent then if isReservedWord (tokStr t) then 0 else 1
+  else if t.tk == TkSym then if tokStr t == "(" || tokStr t == "[" || tokStr t == "{" then 1 else 0
+  else 0
+
+export pIndentedAppArgs args =
+  if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && isContinuationArgTok (tokenAt (pget 1 + 2)) == 1 then
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = pIndentedAppArgsLoop args in
+    if (pcur ()).tk == TkDedent then padvance () else perr "unterminated indented application"
+  else 0
+
+export pIndentedAppArgsLoop args =
+  let _ = pskipNewlines () in
+  if (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then 0
+  else
+    let a = pExprStart () in
+    let _ = arrayPush args a in
+    pIndentedAppArgsLoop args
+
+export pAppArgs args =
+  if pget 2 == 0 && argStart () == 1 then
+    let a = pPostfix () in
+    let _ = arrayPush args a in
+    pAppArgs args
+  else 0
+
+export pPostfix () =
+  let e = pPrimary () in
+  pPostfixLoop e
+
+export pPostfixLoop e =
+  if pget 2 == 0 && isSym "." then
+    let _ = padvance () in
+    let field = expectIdent () in
+    pPostfixLoop (EProj e field)
+  else e
+
+export pPrimary () =
+  let t = pcur () in
+  if t.tk == TkIntLit then
+    let _ = padvance () in
+    EInt (tokInt t)
+  else if t.tk == TkCharLit then
+    let _ = padvance () in
+    EChar (tokChar t)
+  else if t.tk == TkFloatLit then
+    let _ = padvance () in
+    EFloat (tokFloat t)
+  else if t.tk == TkStringLit then
+    let _ = padvance () in
+    makeStringExpr t
+  else if t.tk == TkIdent then
+    if tokStr t == "if" then parseIf ()
+    else if tokStr t == "let" then parseLet ()
+    else if tokStr t == "case" then parseCase ()
+    else if tokStr t == "handle" then parseHandle ()
+    else if tokStr t == "handler" then parseHandlerLiteral ()
+    else if tokStr t == "with" then parseWithExpr ()
+    else if tokStr t == "do" then parseDo ()
+    else if tokStr t == "impossible" then
+      let _ = padvance () in
+      EImpossible
+    else if isReservedWord (tokStr t) then
+      perr ("unexpected keyword '" ++ tokStr t ++ "'")
+    else
+      let _ = padvance () in
+      if isSym "@" && (ppeek 1).tk == TkSym && tokStr (ppeek 1) == "{" then
+        parseNamedCtorExpr (tokStr t)
+      else if isSym "{" && startsUpperIdent (tokStr t) == 1 then
+        parseNamedRecordExpr (tokStr t)
+      else EVar (tokStr t)
+  else if isSym "\\" then parseLambda ()
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then EUnit
+    else
+      let first = pExprStart () in
+      if acceptSym ":" == 1 then
+        let ty = parseType () in
+        let _ = expectSym ")" in
+        EAnnot first ty
+      else if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = pExprTupleRest items in
+        let _ = expectSym ")" in
+        ETuple items
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "[" then
+    let _ = padvance () in
+    let items = arrayNew () in
+    let _ = if isSym "]" then 0 else pExprListRest items in
+    let _ = expectSym "]" in
+    EList items
+  else if isSym "{" then parseRecordExpr ()
+  else
+    perr ("expected expression, got " ++ describeTok t)
+
+export parseNamedCtorExpr name =
+  let _ = expectSym "@" in
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedCtorExprFields fields in
+      expectSym "}"
+  in
+  ENamedCtor name fields
+
+export parseNamedRecordExpr name =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  let _ =
+    if acceptSym "}" == 1 then 0
+    else
+      let _ = parseNamedCtorExprFields fields in
+      expectSym "}"
+  in
+  ENamedCtor name fields
+
+export parseNamedCtorExprFields fields =
+  if isSym "}" then 0
+  else
+    let label = expectIdent () in
+    let val = if acceptSym "=" == 1 then pExprStart () else EVar label in
+    let _ = arrayPush fields (MkNamedExprField label val) in
+    if acceptSym "," == 1 then parseNamedCtorExprFields fields else 0
+
+export pExprTupleRest items =
+  let _ = arrayPush items (pExprStart ()) in
+  if acceptSym "," == 1 then pExprTupleRest items else 0
+
+export pExprListRest items =
+  let _ = arrayPush items (pExprStart ()) in
+  if acceptSym "," == 1 then pExprListRest items else 0
+
+export doStmtHasBindArrow () =
+  let tokens = pget 0 in
+  doStmtHasBindArrowGo tokens (pget 1) (arrayLength tokens) 0
+
+export doStmtHasBindArrowGo tokens i n depth =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0
+    else if depth == 0 && (t.tk == TkNewline || t.tk == TkDedent) then 0
+    else if depth == 0 && t.tk == TkSym && tokStr t == "<-" then 1
+    else if t.tk == TkSym && (tokStr t == "(" || tokStr t == "[" || tokStr t == "{") then
+      doStmtHasBindArrowGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "]" || tokStr t == "}") then
+      if depth <= 0 then 0 else doStmtHasBindArrowGo tokens (i + 1) n (depth - 1)
+    else doStmtHasBindArrowGo tokens (i + 1) n depth
+
+export parseDo () =
+  let _ = expectKw "do" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'do'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented do block" else 0 in
+  let _ = padvance () in
+  let _ = pskipNewlines () in
+  let stmts = arrayNew () in
+  let _ = parseDoStmts stmts in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated do block" else 0 in
+  let _ = padvance () in
+  buildDoExpr stmts 0 (arrayLength stmts)
+
+export parseDoStmts stmts =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated do block"
+  else
+    if isKw "let" then
+      let _ = padvance () in
+      let b = parseLetBinding 1 in
+      let bs = arrayNew () in
+      let _ = arrayPush bs b in
+      let _ = arrayPush stmts { dsKind = 2, dsPat = PWild, dsExpr = EUnit, dsBindings = bs } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+    else if doStmtHasBindArrow () == 1 then
+      let pat = parsePat () in
+      let _ = expectSym "<-" in
+      let e = pExprStart () in
+      let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+      let _ = arrayPush stmts { dsKind = 0, dsPat = pat, dsExpr = e, dsBindings = arrayNew () } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+    else
+      let e = pExprStart () in
+      let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+      let _ = arrayPush stmts { dsKind = 1, dsPat = PWild, dsExpr = e, dsBindings = arrayNew () } in
+      let _ = pskipNewlines () in
+      parseDoStmts stmts
+
+export buildDoExpr stmts i n =
+  if i >= n then perr "empty do block"
+  else
+    let st = arrayGet stmts i in
+    if st.dsKind == 2 then
+      if i + 1 >= n then perr "do block must end with an expression"
+      else
+        let rest = buildDoExpr stmts (i + 1) n in
+        ELet st.dsBindings rest
+    else if i == n - 1 then
+      if st.dsKind == 1 then st.dsExpr else perr "do block must end with an expression"
+    else
+      let rest = buildDoExpr stmts (i + 1) n in
+      if st.dsKind == 0 then
+        let params = arrayNew () in
+        let _ = arrayPush params st.dsPat in
+        let lam = ELam params rest in
+        EBinOp ">>=" st.dsExpr lam
+      else
+        let params = arrayNew () in
+        let _ = arrayPush params PWild in
+        let lam = ELam params rest in
+        EBinOp ">>=" st.dsExpr lam
+
+export makeStringExpr tok =
+  let rawParts = tokParts tok in
+  let parts = arrayNew () in
+  let _ = makeStringExprGo rawParts 0 (arrayLength rawParts) parts in
+  EString parts
+
+export makeStringExprGo rawParts i n out =
+  if i >= n then 0
+  else
+    case arrayGet rawParts i of
+      RawText text =>
+        let _ = arrayPush out (SpText text) in
+        makeStringExprGo rawParts (i + 1) n out
+      RawInterpSource src =>
+        let subTokens = lexSource src (pget 3) in
+        let savedTokens = pget 0 in
+        let savedPos = pget 1 in
+        let savedBroken = pget 2 in
+        let _ = pset 0 subTokens in
+        let _ = pset 1 0 in
+        let _ = pset 2 0 in
+        let _ = pskipNewlines () in
+        let expr = pExpr 0 in
+        let _ = pskipNewlines () in
+        let _ = if (pcur ()).tk != TkEof then perr "unexpected trailing tokens in interpolation" else 0 in
+        let _ = pset 0 savedTokens in
+        let _ = pset 1 savedPos in
+        let _ = pset 2 savedBroken in
+        let _ = arrayPush out (SpInterp expr) in
+        makeStringExprGo rawParts (i + 1) n out
+
+export parseBranch () =
+  if (pcur ()).tk == TkNewline then parseIndentedExpr ()
+  else pExprStart ()
+
+export parseIndentedExpr () =
+  let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != TkIndent then perr ("expected indented block, got " ++ describeTok (pcur ())) else 0 in
+  let _ = padvance () in
+  let _ = pset 2 0 in
+  let e = pExpr 0 in
+  let _ = pskipNewlines () in
+  if isKw "where" then e
+  else
+    let _ = if (pcur ()).tk != TkDedent then perr ("expected end of indented block, got " ++ describeTok (pcur ())) else 0 in
+    let _ = padvance () in
+    e
+
+export parseRhs () =
+  if (pcur ()).tk == TkNewline then parseIndentedExpr ()
+  else
+    let e = pExprStart () in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    e
+
+export parseClauseWhere body =
+  let atWhere = isKw "where" in
+  let atIndentedWhere = (pcur ()).tk == TkIndent && (ppeek 1).tk == TkIdent && tokStr (ppeek 1) == "where" in
+  if atWhere then parseWhereBindings body 1
+  else if atIndentedWhere then parseWhereBindings body 0
+  else body
+
+export parseWhereBindings body skipHeaderIndent =
+  let _ = if skipHeaderIndent == 0 then padvance () else 0 in
+  let _ = padvance () in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'where'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented bindings after 'where'" else 0 in
+  let _ = padvance () in
+  let bindings = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseLetBindings bindings in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated where block" else 0 in
+  let _ = padvance () in
+  let _ = if (pcur ()).tk != TkDedent then perr "expected end of where clause block" else 0 in
+  let _ = padvance () in
+  ELet bindings body
+
+export parseIf () =
+  let _ = expectKw "if" in
+  let cond = pExprStart () in
+  let _ = expectKw "then" in
+  let thenE = parseBranch () in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+  let _ = expectKw "else" in
+  let elseE = parseBranch () in
+  EIf cond thenE elseE
+
+export parseCase () =
+  let _ = expectKw "case" in
+  let scrut = pExprStart () in
+  let _ = expectKw "of" in
+  if (pcur ()).tk == TkNewline || (pcur ()).tk == TkIndent then
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = if (pcur ()).tk != TkIndent then perr "expected indented alternatives after 'of'" else 0 in
+    let _ = padvance () in
+    let alts = arrayNew () in
+    let _ = pskipNewlines () in
+    let _ = parseCaseAlts alts in
+    let _ = if (pcur ()).tk != TkDedent then perr "unterminated case expression" else 0 in
+    let _ = padvance () in
+    ECase scrut alts
+  else
+    let alts = arrayNew () in
+    let baseCol = (pcur ()).tc in
+    let _ = parseCaseAltsLayout alts baseCol in
+    ECase scrut alts
+
+export parseCaseAltsLayout alts baseCol =
+  let t = pcur () in
+  if t.tk == TkEof || isClosingDelimiter t then 0
+  else if t.tc < baseCol then 0
+  else if t.tc > baseCol then perr "inconsistent indentation in case alternatives"
+  else
+    let pat = parsePat () in
+    let _ = expectSym "=>" in
+    let start = pget 1 in
+    let end = findLayoutExprEnd start baseCol 0 in
+    let body = parseSliceExpr start end in
+    let _ = arrayPush alts (MkCaseAlt pat body) in
+    let _ = pset 1 end in
+    parseCaseAltsLayout alts baseCol
+
+export isClosingDelimiter t =
+  t.tk == TkSym && (tokStr t == ")" || tokStr t == "]" || tokStr t == "}")
+
+-- Find the end of an expression inside a parenthesized layout block using
+-- token line/column info (the lexer suppresses layout tokens inside brackets).
+export findLayoutExprEnd start baseCol stopAtIn =
+  let tokens = pget 0 in
+  let n = arrayLength tokens in
+  if start >= n then start
+  else
+    let startLine = (arrayGet tokens start).tl in
+    let depthBox = arrayNew () in
+    let _ = arrayPush depthBox 0 in
+    let letBox = arrayNew () in
+    let _ = arrayPush letBox 0 in
+    findLayoutExprEndGo tokens start start n baseCol startLine stopAtIn depthBox letBox
+
+export findLayoutExprEndGo tokens start i n baseCol startLine stopAtIn depthBox letBox =
+  if i >= n then i
+  else
+    let t = arrayGet tokens i in
+    let depth = arrayGet depthBox 0 in
+    if t.tk == TkEof then i
+    else if depth == 0 && isClosingDelimiter t then i
+    else if depth == 0 && i > start && t.tl > startLine && t.tc <= baseCol then i
+    else if depth == 0 && stopAtIn == 1 && t.tk == TkIdent && tokStr t == "in" && arrayGet letBox 0 == 0 then i
+    else if depth == 0 && t.tk == TkIdent && tokStr t == "let" then
+      let _ = arraySet letBox 0 (arrayGet letBox 0 + 1) in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+    else if depth == 0 && t.tk == TkIdent && tokStr t == "in" then
+      let _ = arraySet letBox 0 (arrayGet letBox 0 - 1) in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+    else
+      let nextDepth = updateDelimiterDepth depth t in
+      let _ = arraySet depthBox 0 nextDepth in
+      findLayoutExprEndGo tokens start (i + 1) n baseCol startLine stopAtIn depthBox letBox
+
+export updateDelimiterDepth depth t =
+  if t.tk == TkSym && (tokStr t == "(" || tokStr t == "[" || tokStr t == "{") then depth + 1
+  else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "]" || tokStr t == "}") then depth - 1
+  else depth
+
+export parseSliceExpr start end =
+  let savedTokens = pget 0 in
+  let savedPos = pget 1 in
+  let savedBroken = pget 2 in
+  let sub = arrayNew () in
+  let _ = copyArrayRange savedTokens start end sub in
+  let eofTok = mkToken TkEof TvNone 0 0 in
+  let _ = arrayPush sub eofTok in
+  let _ = pset 0 sub in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let e = pExprStart () in
+  let _ = if (pcur ()).tk != TkEof then perr "unexpected trailing tokens in layout expression" else 0 in
+  let _ = pset 0 savedTokens in
+  let _ = pset 1 end in
+  let _ = pset 2 savedBroken in
+  e
+
+export parseCaseAlts alts =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated case expression"
+  else
+    let pat = parsePat () in
+    let _ = expectSym "=>" in
+    let body = parseBranch () in
+    let _ = arrayPush alts (MkCaseAlt pat body) in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseCaseAlts alts
+
+export parseLet () =
+  let letTok = pcur () in
+  let _ = expectKw "let" in
+  let bindings = arrayNew () in
+  if (pcur ()).tk == TkNewline then
+    let _ = padvance () in
+    let _ = if (pcur ()).tk != TkIndent then perr "expected indented block after 'let'" else 0 in
+    let _ = padvance () in
+    let _ = pskipNewlines () in
+    let _ = parseLetBindings bindings in
+    let _ = if (pcur ()).tk != TkDedent then perr "unterminated let block" else 0 in
+    let _ = padvance () in
+    let _ = expectKw "in" in
+    let body = parseLetBody () in
+    ELet bindings body
+  else if (pcur ()).tl > letTok.tl then
+    parseLayoutLet bindings (pcur ()).tc
+  else
+    let _ = arrayPush bindings (parseLetBinding 0) in
+    let _ = pskipNewlines () in
+    let _ = expectKw "in" in
+    let body = parseLetBody () in
+    ELet bindings body
+
+export parseLayoutLet bindings baseCol =
+  let _ = parseLayoutLetBindings bindings baseCol in
+  let _ = expectKw "in" in
+  let start = pget 1 in
+  let end = findLayoutExprEnd start baseCol 0 in
+  let body = parseSliceExpr start end in
+  ELet bindings body
+
+export parseLayoutLetBindings bindings baseCol =
+  if isKw "in" then 0
+  else
+    let b = parseLayoutLetBinding baseCol in
+    let _ = arrayPush bindings b in
+    parseLayoutLetBindings bindings baseCol
+
+export parseLayoutLetBinding baseCol =
+  let pats = arrayNew () in
+  let _ = parseLetBindingPats pats in
+  let _ = expectSym "=" in
+  let start = pget 1 in
+  let end = findLayoutExprEnd start baseCol 1 in
+  let expr = parseSliceExpr start end in
+  if arrayLength pats == 1 then
+    MkLetBinding (arrayGet pats 0) (arrayNew ()) expr
+  else if arrayLength pats > 1 then
+    let first = arrayGet pats 0 in
+    let _ =
+      case first of
+        PVar _ => 0
+        _ => perr "local function binding must have a variable name"
+    in
+    let params = arrayNew () in
+    let _ = copyArrayRange pats 1 (arrayLength pats) params in
+    MkLetBinding first params expr
+  else perr "empty let binding"
+
+export parseLetBindings bindings =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated let block"
+  else
+    let _ = arrayPush bindings (parseLetBinding 1) in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseLetBindings bindings
+
+export parseLetBody () =
+  if (pcur ()).tk == TkNewline then
+    let _ = padvance () in
+    if (pcur ()).tk == TkIndent then
+      let _ = padvance () in
+      let _ = pset 2 0 in
+      let e = pExpr 0 in
+      let _ = pskipNewlines () in
+      let _ = if (pcur ()).tk != TkDedent then perr "expected end of indented let body" else 0 in
+      let _ = padvance () in
+      e
+    else pExprStart ()
+  else pExprStart ()
+
+export parseLetBinding block =
+  let pats = arrayNew () in
+  let _ = parseLetBindingPats pats in
+  let _ = expectSym "=" in
+  let expr =
+    if (pcur ()).tk == TkNewline then parseIndentedExpr ()
+    else
+      let e = pExprStart () in
+      let _ = if block == 1 && (pcur ()).tk == TkNewline then padvance () else 0 in
+      e
+  in
+  if arrayLength pats == 1 then
+    MkLetBinding (arrayGet pats 0) (arrayNew ()) expr
+  else if arrayLength pats > 1 then
+    let first = arrayGet pats 0 in
+    let _ =
+      case first of
+        PVar _ => 0
+        _ => perr "local function binding must have a variable name"
+    in
+    let params = arrayNew () in
+    let _ = copyArrayRange pats 1 (arrayLength pats) params in
+    MkLetBinding first params expr
+  else
+    perr "empty let binding"
+
+export parseLetBindingPats pats =
+  if isSym "=" then 0
+  else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
+    perr "expected '=' in let binding"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseLetBindingPats pats
+
+export parseLambda () =
+  let _ = expectSym "\\" in
+  let params = arrayNew () in
+  let _ = parseLambdaParams params in
+  let _ = expectSym "=>" in
+  let body = parseBranch () in
+  ELam params body
+
+export parseLambdaParams params =
+  if isSym "=>" then 0
+  else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
+    perr "expected '=>' in lambda"
+  else if isSym "," then
+    let _ = padvance () in
+    parseLambdaParams params
+  else if isSym "(" then
+    let savePos = pget 1 in
+    let _ = padvance () in
+    if (pcur ()).tk == TkIdent && (ppeek 1).tk == TkSym && tokStr (ppeek 1) == ":" then
+      let name = expectIdent () in
+      let _ = expectSym ":" in
+      let _ = skipBalancedFromCurrent "(" ")" in
+      let _ = arrayPush params (PVar name) in
+      parseLambdaParams params
+    else if (pcur ()).tk == TkIntLit && (ppeek 1).tk == TkIdent && (ppeek 2).tk == TkSym && tokStr (ppeek 2) == ":" then
+      let _ = padvance () in
+      let name = expectIdent () in
+      let _ = expectSym ":" in
+      let _ = skipBalancedFromCurrent "(" ")" in
+      let _ = arrayPush params (PVar name) in
+      parseLambdaParams params
+    else
+      let _ = pset 1 savePos in
+      let _ = arrayPush params (parsePatAtom ()) in
+      parseLambdaParams params
+  else
+    let _ = arrayPush params (parsePatAtom ()) in
+    parseLambdaParams params
+
+-- Current token is the opening symbol; advance through matching close.
+export skipBalancedFromCurrent open close =
+  let _ = padvance () in
+  let depth = arrayNew () in
+  let _ = arrayPush depth 1 in
+  skipBalancedLoop open close depth
+
+export skipBalancedLoop open close depth =
+  let d = arrayGet depth 0 in
+  if d <= 0 then 0
+  else if (pcur ()).tk == TkEof then perr ("unterminated '" ++ open ++ "'")
+  else
+    let t = pcur () in
+    let _ = padvance () in
+    let _ =
+      if t.tk == TkSym && tokStr t == open then arraySet depth 0 (d + 1)
+      else if t.tk == TkSym && tokStr t == close then arraySet depth 0 (d - 1)
+      else 0
+    in
+    skipBalancedLoop open close depth
+
+export parseRecordExpr () =
+  let _ = expectSym "{" in
+  if acceptSym "}" == 1 then
+    ERecord (arrayNew ())
+  else
+    let literal = (pcur ()).tk == TkIdent && (ppeek 1).tk == TkSym && (tokStr (ppeek 1) == "=" || tokStr (ppeek 1) == "," || tokStr (ppeek 1) == "}") in
+    if literal then
+      let fields = parseRecordFields () in
+      let _ = expectSym "}" in
+      ERecord fields
+    else
+      let base = pExprStart () in
+      let _ = expectSym "|" in
+      let fields = parseRecordFields () in
+      let _ = expectSym "}" in
+      ERecordUpdate base fields
+
+export parseRecordFields () =
+  let fields = arrayNew () in
+  let _ = parseRecordFieldsGo fields in
+  fields
+
+export parseRecordFieldsGo fields =
+  if isSym "}" then 0
+  else
+    let label = expectIdent () in
+    let val = if acceptSym "=" == 1 then pExprStart () else EVar label in
+    let _ = arrayPush fields (MkNamedExprField label val) in
+    if acceptSym "," == 1 then parseRecordFieldsGo fields else 0
+
+-- ---------------- top-level declarations ----------------
+
+-- ---------------- type parser (B2) ----------------
+
+export typeAtomStart () =
+  let t = pcur () in
+  if t.tk == TkIntLit then 1
+  else if t.tk == TkIdent then
+    if tokStr t == "where" || tokStr t == "deriving" || tokStr t == "in" then 0 else 1
+  else if t.tk == TkSym && (tokStr t == "(" || tokStr t == "{" || tokStr t == "[") then 1
+  else 0
+
+export isImplicitBinderAt () =
+  if isSym "{" then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == TkSym && tokStr (tokenAt (closeIdx + 1)) == "->" then 1
+    else 0
+  else 0
+
+export isExplicitBinderAt () =
+  if isSym "(" then
+    let closeIdx = arrayGet (findMatchingClose "(" ")") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == TkSym && tokStr (tokenAt (closeIdx + 1)) == "->" then
+      let start = pget 1 + 1 in
+      let t1 = tokenAt start in
+      if t1.tk == TkIdent && (tokenAt (start + 1)).tk == TkSym && tokStr (tokenAt (start + 1)) == ":" then 1
+      else if t1.tk == TkIntLit && (tokenAt (start + 1)).tk == TkIdent && (tokenAt (start + 2)).tk == TkSym && tokStr (tokenAt (start + 2)) == ":" then 1
+      else 0
+    else 0
+  else 0
+
+export parseExplicitBinderArrow () =
+  let _ = expectSym "(" in
+  let multBox = arrayNew () in
+  let _ = arrayPush multBox 2 in
+  let t = pcur () in
+  let _ = if t.tk == TkIntLit then
+    let _ = arraySet multBox 0 (tokInt t) in
+    padvance ()
+  else 0 in
+  let bname = expectIdent () in
+  let _ = expectSym ":" in
+  let arg = parseType () in
+  let _ = expectSym ")" in
+  let _ = expectSym "->" in
+  let ret = parseTypeArrow () in
+  StArrow@{ stArg = arg, stRet = ret, stRow = emptyEffRowAst (), stBinder = bname, stMult = arrayGet multBox 0, stImplicit = False, stBinderTy = Just arg }
+
+export parseImplicitBinderArrow () =
+  let _ = expectSym "{" in
+  let names = arrayNew () in
+  let _ = parseImplicitBinderNames names in
+  let _ = expectSym ":" in
+  let bty = parseType () in
+  let _ = expectSym "}" in
+  let _ = expectSym "->" in
+  let ret = parseTypeArrow () in
+  wrapImplicitBinders names bty ret (arrayLength names - 1)
+
+export parseImplicitBinderNames names =
+  let t = pcur () in
+  if isSym ":" then 0
+  else if t.tk == TkIdent then
+    let _ = arrayPush names (expectIdent ()) in
+    let _ = if acceptSym "," == 1 then 0 else 0 in
+    parseImplicitBinderNames names
+  else perr ("expected implicit binder name, got " ++ describeTok t)
+
+export wrapImplicitBinders names bty ret i =
+  if i < 0 then ret
+  else
+    let name = arrayGet names i in
+    let inner = wrapImplicitBinders names bty ret (i - 1) in
+    StArrow@{ stArg = bty, stRet = inner, stRow = emptyEffRowAst (), stBinder = name, stMult = 0, stImplicit = True, stBinderTy = Just bty }
+
+export braceIsRecordType () =
+  if isSym "{" then
+    let closeIdx = arrayGet (findMatchingClose "{" "}") 0 in
+    if closeIdx < 0 then 0
+    else
+      let found = arrayNew () in
+      let _ = arrayPush found 0 in
+      let _ = braceScanColon (pget 1 + 1) closeIdx found in
+      arrayGet found 0
+  else 0
+
+export braceScanColon i closeIdx found =
+  if i >= closeIdx then 0
+  else
+    let t = tokenAt i in
+    let _ = if t.tk == TkSym && tokStr t == ":" then arraySet found 0 1 else 0 in
+    braceScanColon (i + 1) closeIdx found
+
+export emptyEffRowAst () =
+  { erNames = arrayNew (), erTail = "" }
+
+export parseEffectRowAst () =
+  if isSym "{" && braceIsRecordType () == 0 then
+    let _ = expectSym "{" in
+    let names = arrayNew () in
+    let tailBox = arrayNew () in
+    let _ = arrayPush tailBox "" in
+    let _ = if acceptSym "}" == 1 then 0 else parseEffectRowRest names tailBox in
+    { erNames = names, erTail = arrayGet tailBox 0 }
+  else emptyEffRowAst ()
+
+export parseEffectRowRest names tailBox =
+  let n = expectIdent () in
+  let _ = arrayPush names n in
+  let _ = parseEffectRowArgs () in
+  if acceptSym "|" == 1 then
+    let t = expectIdent () in
+    let _ = arraySet tailBox 0 t in
+    let _ = expectSym "}" in
+    0
+  else if acceptSym "," == 1 then
+    parseEffectRowRest names tailBox
+  else
+    let _ = expectSym "}" in
+    0
+
+export parseEffectRowArgs () =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if isSym "}" || isSym "," || isSym "|" then 0
+  else if typeAtomStart () == 1 then
+    let _ = parseTypeAtom () in
+    parseEffectRowArgs ()
+  else 0
+
+export parseType () =
+  let idx = findConstraintArrowIdx () in
+  if idx >= 0 then
+    let cs = arrayNew () in
+    let _ = parseConstraintList cs in
+    let _ = expectSym "=>" in
+    let body = parseTypeArrow () in
+    StQual cs body
+  else parseTypeArrow ()
+
+export parseConstraintList cs =
+  if isSym "=>" then 0
+  else
+    let cls = parseQualifiedName () in
+    let args = arrayNew () in
+    let _ = parseConstraintArgs args in
+    let _ = arrayPush cs (MkConstraint cls args) in
+    let _ = if acceptSym "," == 1 then parseConstraintList cs else 0 in
+    0
+
+export parseConstraintArgs args =
+  if isSym "=>" || isSym "," then 0
+  else if typeAtomStart () == 1 then
+    let _ = arrayPush args (parseTypeAtom ()) in
+    parseConstraintArgs args
+  else 0
+
+export findConstraintArrowIdx () =
+  let tokens = pget 0 in
+  findConstraintArrowIdxGo tokens (pget 1) (arrayLength tokens) 0
+
+export findConstraintArrowIdxGo tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if depth <= 0 && (t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof) then 0 - 1
+    else if depth <= 0 && t.tk == TkSym && (tokStr t == ")" || tokStr t == "}" || tokStr t == "]") then 0 - 1
+    else if depth == 0 && t.tk == TkSym && tokStr t == "=>" then i
+    else if t.tk == TkSym && (tokStr t == "(" || tokStr t == "{" || tokStr t == "[") then
+      findConstraintArrowIdxGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "}" || tokStr t == "]") then
+      findConstraintArrowIdxGo tokens (i + 1) n (depth - 1)
+    else findConstraintArrowIdxGo tokens (i + 1) n depth
+
+export isSigmaBinderAt () =
+  if isSym "(" then
+    let closeIdx = arrayGet (findMatchingClose "(" ")") 0 in
+    if closeIdx < 0 then 0
+    else if (tokenAt (closeIdx + 1)).tk == TkSym && tokStr (tokenAt (closeIdx + 1)) == "**" then 1
+    else 0
+  else 0
+
+export parseSigmaType () =
+  let _ = expectSym "(" in
+  let bname = expectIdent () in
+  let _ = expectSym ":" in
+  let arg = parseType () in
+  let _ = expectSym ")" in
+  let _ = expectSym "**" in
+  let ret = parseTypeArrow () in
+  StSigma@{ stSigmaBinder = bname, stSigmaArg = arg, stSigmaRet = ret }
+
+export parseTypeArrow () =
+  if isSigmaBinderAt () == 1 then
+    parseSigmaType ()
+  else if isImplicitBinderAt () == 1 then
+    parseImplicitBinderArrow ()
+  else if isExplicitBinderAt () == 1 then
+    parseExplicitBinderArrow ()
+  else
+    let lhs = parseTypeApp () in
+    if acceptSym "->" == 1 then
+      let row = parseEffectRowAst () in
+      let ret = parseTypeArrow () in
+      StArrow@{ stArg = lhs, stRet = ret, stRow = row, stBinder = "", stMult = 2, stImplicit = False, stBinderTy = Nothing }
+    else if acceptSym "=" == 1 then
+      let rhs = parseTypeApp () in
+      StEq lhs rhs
+    else lhs
+
+export parseTypeApp () =
+  let head = parseTypeAtom () in
+  let args = arrayNew () in
+  let _ = parseTypeAppArgs args in
+  if arrayLength args == 0 then head else StApp head args
+
+export parseTypeAppArgs args =
+  if typeAtomStart () == 1 then
+    let a = parseTypeAtom () in
+    let _ = arrayPush args a in
+    parseTypeAppArgs args
+  else 0
+
+export parseTypeAtom () =
+  let t = pcur () in
+  if t.tk == TkIntLit then
+    let _ = padvance () in
+    StName "Any" 
+  else if t.tk == TkIdent then
+    let name = parseQualifiedName () in
+    let _ = if name == "Type" && (pcur ()).tk == TkIntLit then padvance () else 0 in
+    StName name
+  else if isSym "(" then
+    let _ = padvance () in
+    if acceptSym ")" == 1 then StUnit
+    else
+      let first = parseType () in
+      if acceptSym "," == 1 then
+        let items = arrayNew () in
+        let _ = arrayPush items first in
+        let _ = parseTypeTupleRest items in
+        let _ = expectSym ")" in
+        StTuple items
+      else
+        let _ = expectSym ")" in
+        first
+  else if isSym "{" then parseTypeRecord ()
+  else if isSym "[" then
+    let _ = padvance () in
+    let depth = arrayNew () in
+    let _ = arrayPush depth 1 in
+    let _ = skipTypeRowLoop depth in
+    StRow
+  else
+    perr ("expected type, got " ++ describeTok t)
+
+export parseTypeTupleRest items =
+  let _ = arrayPush items (parseType ()) in
+  if acceptSym "," == 1 then parseTypeTupleRest items else 0
+
+export parseTypeRecord () =
+  let _ = expectSym "{" in
+  let fields = arrayNew () in
+  if acceptSym "}" == 1 then
+    StRecord@{ stFields = fields, stOpen = False }
+  else
+    let _ = parseTypeRecordFields fields in
+    let open = if acceptSym "|" == 1 then
+      let _ = expectIdent () in
+      True
+    else False in
+    let _ = expectSym "}" in
+    StRecord@{ stFields = fields, stOpen = open }
+
+export parseTypeRecordFields fields =
+  let label = expectIdent () in
+  let _ = expectSym ":" in
+  let ty = parseType () in
+  let _ = arrayPush fields (MkTypeField label ty) in
+  if acceptSym "," == 1 then parseTypeRecordFields fields else 0
+
+export skipTypeRowLoop depth =
+  let d = arrayGet depth 0 in
+  if d <= 0 then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated row type"
+  else
+    let t = pcur () in
+    let _ = padvance () in
+    let _ =
+      if t.tk == TkSym && tokStr t == "[" then arraySet depth 0 (d + 1)
+      else if t.tk == TkSym && tokStr t == "]" then arraySet depth 0 (d - 1)
+      else 0
+    in
+    skipTypeRowLoop depth
+
+export skipTypeToEol () =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if t.tk == TkSym && tokStr t == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipTypeToEol ()
+  else if t.tk == TkSym && tokStr t == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipTypeToEol ()
+  else if t.tk == TkSym && tokStr t == "[" then
+    let _ = skipBalancedFromCurrent "[" "]" in
+    skipTypeToEol ()
+  else
+    let _ = padvance () in
+    skipTypeToEol ()
+
+export expectLineEnd () =
+  if (pcur ()).tk == TkNewline then
+    let _ = padvance () in
+    0
+  else if (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then 0
+  else perr ("expected end of line, got " ++ describeTok (pcur ()))
+
+export findMatchingClose open close =
+  let tokens = pget 0 in
+  let n = arrayLength tokens in
+  let start = pget 1 in
+  let _ = arrayPush gMatchStack open in
+  let _ = arrayPush gMatchStack close in
+  let depth = arrayNew () in
+  let _ = arrayPush depth 0 in
+  let result = arrayNew () in
+  let _ = arrayPush result (0 - 1) in
+  let _ = findMatchingCloseGo tokens start n open close depth result in
+  result
+
+export gMatchStack = arrayNew ()
+
+export findMatchingCloseGo tokens i n open close depth result =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkSym && tokStr t == open then
+      let _ = arraySet depth 0 (arrayGet depth 0 + 1) in
+      if arrayGet depth 0 == 1 then
+        let _ = findMatchingCloseScan tokens (i + 1) n open close depth result in
+        0
+      else
+        findMatchingCloseGo tokens (i + 1) n open close depth result
+    else 0
+
+export findMatchingCloseScan tokens i n open close depth result =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkSym && tokStr t == open then
+      let _ = arraySet depth 0 (arrayGet depth 0 + 1) in
+      findMatchingCloseScan tokens (i + 1) n open close depth result
+    else if t.tk == TkSym && tokStr t == close then
+      let d = arrayGet depth 0 - 1 in
+      let _ = arraySet depth 0 d in
+      if d == 0 then
+        arraySet result 0 i
+      else
+        findMatchingCloseScan tokens (i + 1) n open close depth result
+    else
+      findMatchingCloseScan tokens (i + 1) n open close depth result
+
+export tokenAt idx =
+  let tokens = pget 0 in
+  if idx < 0 || idx >= arrayLength tokens then
+    arrayGet tokens (arrayLength tokens - 1)
+  else arrayGet tokens idx
+
+export parseCtorArity () =
+  let _ = skipImplicitBinders () in
+  let countBox = arrayNew () in
+  let _ = arrayPush countBox 0 in
+  let _ = parseCtorArityRest countBox in
+  arrayGet countBox 0
+
+export skipImplicitBinders () =
+  if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let ci = arrayGet closeIdx 0 in
+    let after = tokenAt (ci + 1) in
+    if ci >= 0 && after.tk == TkSym && tokStr after == "->" then
+      let _ = pset 1 (ci + 2) in
+      skipImplicitBinders ()
+    else 0
+  else 0
+
+export parseCtorArityRest countBox =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then
+    let _ = if t.tk == TkNewline then padvance () else 0 in
+    0
+  else if t.tk == TkSym && tokStr t == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    parseCtorArityRest countBox
+  else if t.tk == TkSym && tokStr t == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    parseCtorArityRest countBox
+  else if t.tk == TkSym && tokStr t == "[" then
+    let _ = skipBalancedFromCurrent "[" "]" in
+    parseCtorArityRest countBox
+  else if t.tk == TkSym && tokStr t == "->" then
+    let _ = arraySet countBox 0 (arrayGet countBox 0 + 1) in
+    let _ = padvance () in
+    parseCtorArityRest countBox
+  else
+    let _ = padvance () in
+    parseCtorArityRest countBox
+
+export parseData exportFlag kw line =
+  let _ = expectKw kw in
+  let name = expectIdent () in
+  let params = arrayNew () in
+  let exportCtorsKind = arrayNew () in
+  let _ = arrayPush exportCtorsKind ExportNoCtors in
+  if isSym "=" then
+    parseDataEq exportFlag kw line name params exportCtorsKind
+  else
+    parseDataWhere exportFlag kw line name params exportCtorsKind
+
+export parseDataEq exportFlag kw line name params exportCtorsKind =
+  let _ = padvance () in
+  let ctorLine = (pcur ()).tl in
+  let cname = expectIdent () in
+  let argTys = arrayNew () in
+  let _ = parseDataEqArgs argTys in
+  let retTy = StName name in
+  let ctype = buildCtorArgTypes argTys 0 (arrayLength argTys) retTy in
+  let arity = arrayLength argTys in
+  let ctors = arrayNew () in
+  let _ = arrayPush ctors (MkCtorDecl@{ ctName = cname, ctArity = arity, ctLine = ctorLine, ctType = ctype, ctFields = arrayNew () }) in
+  let _ = expectNewlineOpt () in
+  DData@{ ddName = name, ddParams = params, ddKind = StName "Type", ddCtors = ctors, ddExportFlag = (exportFlag == 1), ddCtorMode = arrayGet exportCtorsKind 0, ddIsNewtype = (kw == "newtype"), ddDerivings = arrayNew (), ddLine = line }
+
+export parseDataEqArgs argTys =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if t.tk == TkSym && tokStr t == "=" then 0
+  else
+    let a = parseTypeAtom () in
+    let _ = arrayPush argTys a in
+    parseDataEqArgs argTys
+
+export buildCtorArgTypes tys i n ret =
+  if i >= n then ret
+  else
+    StArrow@{ stArg = arrayGet tys i, stRet = buildCtorArgTypes tys (i + 1) n ret, stRow = emptyEffRowAst (), stBinder = "", stMult = 2, stImplicit = False, stBinderTy = Just (arrayGet tys i) }
+
+export parseDataWhere exportFlag kw line name params exportCtorsKind =
+  let _ = parseDataHeader params exportCtorsKind in
+  let kindAst =
+    if isSym ":" then
+      let _ = padvance () in
+      parseType ()
+    else StName "Type" 
+  in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented constructor block after 'where'" else 0 in
+  let _ = padvance () in
+  let ctors = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseDataCtors ctors in
+  let derivings = arrayNew () in
+  let _ = if isKw "deriving" then parseDerivingList derivings else 0 in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated data declaration" else 0 in
+  let _ = padvance () in
+  let _ = if arrayLength derivings == 0 && isKw "deriving" then parseDerivingList derivings else 0 in
+  DData@{ ddName = name, ddParams = params, ddKind = kindAst, ddCtors = ctors, ddExportFlag = (exportFlag == 1), ddCtorMode = arrayGet exportCtorsKind 0, ddIsNewtype = (kw == "newtype"), ddDerivings = derivings, ddLine = line }
+
+export parseDerivingList out =
+  let _ = padvance () in
+  let _ =
+    if acceptSym "(" == 1 then
+      let _ = parseDerivingItems out in
+      expectSym ")"
+    else arrayPush out (expectIdent ())
+  in
+  expectNewlineOpt ()
+
+export parseDerivingItems out =
+  if isSym ")" then 0
+  else
+    let name = parseQualifiedName () in
+    let _ = arrayPush out name in
+    if acceptSym "," == 1 then parseDerivingItems out else 0
+
+export skipKindToWhere () =
+  let t = pcur () in
+  if isKw "where" then 0
+  else if t.tk == TkNewline || t.tk == TkEof then perr "expected 'where' in data declaration"
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipKindToWhere ()
+  else if isSym "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipKindToWhere ()
+  else
+    let _ = padvance () in
+    skipKindToWhere ()
+
+export parseDataHeader params exportCtorsKind =
+  let t = pcur () in
+  if isSym ":" || isKw "where" || t.tk == TkNewline || t.tk == TkEof then 0
+  else if isSym "(" && (ppeek 1).tk == TkSym && tokStr (ppeek 1) == ".." && (ppeek 2).tk == TkSym && tokStr (ppeek 2) == ")" then
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = padvance () in
+    let _ = arraySet exportCtorsKind 0 ExportAllCtors in
+    parseDataHeader params exportCtorsKind
+  else if isSym "(" then
+    let closeIdx = findMatchingClose "(" ")" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseDataHeader params exportCtorsKind
+  else if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseDataHeader params exportCtorsKind
+  else if t.tk == TkIdent then
+    let _ = padvance () in
+    let _ = if isLowerIdent (tokStr t) then arrayPush params (tokStr t) else 0 in
+    parseDataHeader params exportCtorsKind
+  else
+    perr ("unexpected token in data header: " ++ describeTok t)
+
+export parseCtorFieldDecls fields =
+  if isSym "}" then 0
+  else
+    let line = (pcur ()).tl in
+    let fname = expectIdent () in
+    let _ = expectSym ":" in
+    let fty = parseType () in
+    let _ = arrayPush fields (MkFieldDecl@{ fdName = fname, fdType = fty, fdLine = line }) in
+    if acceptSym "," == 1 then parseCtorFieldDecls fields else 0
+
+export collectCtorFieldNames fields i n out =
+  if i >= n then 0
+  else
+    let _ =
+      case arrayGet fields i of
+        MkFieldDecl@{ fdName = fname, .. } => arrayPush out fname
+    in
+    collectCtorFieldNames fields (i + 1) n out
+
+export buildCtorArrowType fields i n ret =
+  if i >= n then ret
+  else
+    let fty =
+      case arrayGet fields i of
+        MkFieldDecl@{ fdType = t, .. } => t
+    in
+    StArrow@{ stArg = fty, stRet = buildCtorArrowType fields (i + 1) n ret, stRow = emptyEffRowAst (), stBinder = "", stMult = 2, stImplicit = False, stBinderTy = Just fty }
+
+export parseDataCtors ctors =
+  if (pcur ()).tk == TkDedent then 0
+  else if isKw "deriving" then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated data declaration"
+  else
+    let line = (pcur ()).tl in
+    let cname = if isSym "(" then
+      let _ = padvance () in
+      let t = pcur () in
+      let _ = if t.tk != TkSym then perr "expected operator name in constructor" else 0 in
+      let _ = padvance () in
+      let _ = expectSym ")" in
+      tokStr t
+    else expectIdent () in
+    let cfields = arrayNew () in
+    let _ =
+      if isSym "@" then
+        let _ = padvance () in
+        let _ = expectSym "{" in
+        let _ = parseCtorFieldDecls cfields in
+        expectSym "}"
+      else 0
+    in
+    let _ = expectSym ":" in
+    let ctype =
+      if arrayLength cfields > 0 then
+        let ret = parseType () in
+        buildCtorArrowType cfields 0 (arrayLength cfields) ret
+      else parseType ()
+    in
+    let arity = if arrayLength cfields > 0 then arrayLength cfields else arrowChainArity ctype in
+    let cfieldNames = arrayNew () in
+    let _ = collectCtorFieldNames cfields 0 (arrayLength cfields) cfieldNames in
+    let _ = arrayPush ctors (MkCtorDecl@{ ctName = cname, ctArity = arity, ctLine = line, ctType = ctype, ctFields = cfieldNames }) in
+    let _ = pskipNewlines () in
+    parseDataCtors ctors
+
+export parseTypeAlias exportFlag line =
+  let _ = expectKw "type" in
+  let name = expectIdent () in
+  let params = arrayNew () in
+  let _ =
+    if acceptSym "(" == 1 then
+      let _ = parseTypeAliasParenParams params in
+      expectSym ")"
+    else parseTypeAliasParams params
+  in
+  let _ = expectSym "=" in
+  let ty = parseType () in
+  let _ = expectNewlineOpt () in
+  DTypeAlias@{ dtaName = name, dtaParams = params, dtaType = ty, dtaExportFlag = (exportFlag == 1), dtaLine = line }
+
+export parseTypeAliasParams params =
+  if isSym "=" || (pcur ()).tk == TkNewline || (pcur ()).tk == TkEof then 0
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseTypeAliasParams params
+  else 0
+
+export parseTypeAliasParenParams params =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush params (expectIdent ()) in
+    if acceptSym "," == 1 then parseTypeAliasParenParams params else 0
+
+export parseClassParams params =
+  if isKw "where" then 0
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    parseClassParams params
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseClassParams params
+  else perr "expected type parameter or 'where' in class declaration"
+
+export parseClassMethods methods =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated class declaration"
+  else
+    let line = (pcur ()).tl in
+    let mname = parseDeclName () in
+    let _ = expectSym ":" in
+    let mty = parseType () in
+    let arity = arrowChainArity mty in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = arrayPush methods (MkClassMethodDecl@{ cmName = mname, cmType = mty, cmArity = arity, cmLine = line }) in
+    let _ = pskipNewlines () in
+    parseClassMethods methods
+
+export findClassParentArrowIdx () =
+  let tokens = pget 0 in
+  findClassParentArrowIdxGo tokens (pget 1) (arrayLength tokens) 0
+
+export findClassParentArrowIdxGo tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if depth <= 0 && (t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof) then 0 - 1
+    else if depth <= 0 && t.tk == TkIdent && tokStr t == "where" then 0 - 1
+    else if depth == 0 && t.tk == TkSym && tokStr t == "=>" then i
+    else if t.tk == TkSym && (tokStr t == "(" || tokStr t == "{" || tokStr t == "[") then
+      findClassParentArrowIdxGo tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "}" || tokStr t == "]") then
+      findClassParentArrowIdxGo tokens (i + 1) n (depth - 1)
+    else findClassParentArrowIdxGo tokens (i + 1) n depth
+
+export parseClass exportFlag line =
+  let _ = expectKw "class" in
+  let parentCs = arrayNew () in
+  let pidx = findClassParentArrowIdx () in
+  let _ =
+    if pidx >= 0 then
+      let _ = parseConstraintList parentCs in
+      expectSym "=>"
+    else 0
+  in
+  let name = expectIdent () in
+  let _ = if isSym "(" then skipBalancedFromCurrent "(" ")" else 0 in
+  let params = arrayNew () in
+  let _ = parseClassParams params in
+  let _ = if arrayLength params != 1 then perr "class declarations require exactly one type parameter" else 0 in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after class header" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented method declarations after 'where'" else 0 in
+  let _ = padvance () in
+  let methods = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseClassMethods methods in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated class declaration" else 0 in
+  let _ = padvance () in
+  DClass@{ dclName = name, dclParams = params, dclParents = parentCs, dclMethods = methods, dclExportFlag = (exportFlag == 1), dclLine = line }
+
+export parseInstanceMethods methods =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated instance declaration"
+  else
+    let line = (pcur ()).tl in
+    let mname = parseDeclName () in
+    let pats = arrayNew () in
+    let _ = parseClausePats pats in
+    let _ = expectSym "=" in
+    let body = parseRhs () in
+    let _ = arrayPush methods (MkInstanceMethodDecl@{ imName = mname, imPats = pats, imBody = body, imLine = line }) in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseInstanceMethods methods
+
+export parseInstance exportFlag line =
+  let _ = expectKw "instance" in
+  let clsName = parseQualifiedName () in
+  let instType = parseType () in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after instance header" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented method definitions after 'where'" else 0 in
+  let _ = padvance () in
+  let methods = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseInstanceMethods methods in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated instance declaration" else 0 in
+  let _ = padvance () in
+  DInstance@{ dinClass = clsName, dinType = instType, dinMethods = methods, dinExportFlag = (exportFlag == 1), dinLine = line }
+
+export parseRecordDecl exportFlag line =
+  let _ = expectKw "record" in
+  let name = expectIdent () in
+  let params = arrayNew () in
+  let _ = parseRecordHeader params in
+  let _ = expectKw "where" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented field block after 'where'" else 0 in
+  let _ = padvance () in
+  let fields = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseRecordFieldsDecl fields in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated record declaration" else 0 in
+  let _ = padvance () in
+  DRecord@{ drName = name, drParams = params, drFields = fields, drExportFlag = (exportFlag == 1), drLine = line }
+
+export parseRecordHeader params =
+  let t = pcur () in
+  if isKw "where" || t.tk == TkNewline || t.tk == TkEof then 0
+  else if isSym "(" then
+    let closeIdx = findMatchingClose "(" ")" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseRecordHeader params
+  else if isSym "{" then
+    let closeIdx = findMatchingClose "{" "}" in
+    let _ = pset 1 (arrayGet closeIdx 0 + 1) in
+    parseRecordHeader params
+  else if t.tk == TkIdent then
+    let _ = padvance () in
+    let _ = if isLowerIdent (tokStr t) then arrayPush params (tokStr t) else 0 in
+    parseRecordHeader params
+  else
+    perr ("unexpected token in record header: " ++ describeTok t)
+
+export skipUntilWhere () =
+  let t = pcur () in
+  if isKw "where" then 0
+  else if t.tk == TkNewline || t.tk == TkEof then perr "expected 'where'"
+  else if isSym "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipUntilWhere ()
+  else if isSym "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipUntilWhere ()
+  else
+    let _ = padvance () in
+    skipUntilWhere ()
+
+export parseRecordFieldsDecl fields =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated record declaration"
+  else
+    let line = (pcur ()).tl in
+    let fname = expectIdent () in
+    let _ = expectSym ":" in
+    let ftype = parseType () in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = arrayPush fields (MkFieldDecl@{ fdName = fname, fdType = ftype, fdLine = line }) in
+    let _ = pskipNewlines () in
+    parseRecordFieldsDecl fields
+
+export parseImport exportFlag line =
+  let _ = expectKw "import" in
+  let qualifiedOnly = if acceptKw "qualified" == 1 then 1 else 0 in
+  let modname = parseQualifiedName () in
+  let alias = if acceptKw "as" == 1 then expectIdent () else "" in
+  let items = arrayNew () in
+  let hasItems = arrayNew () in
+  let _ = arrayPush hasItems 0 in
+  let _ = if acceptSym "(" == 1 then
+    let _ = arraySet hasItems 0 1 in
+    let _ = parseImportItems items in
+    expectSym ")"
+  else 0 in
+  let _ = expectNewlineOpt () in
+  DImport@{ diModule = modname, diAlias = alias, diQualifiedOnly = (qualifiedOnly == 1), diHasItems = (arrayGet hasItems 0 == 1), diItems = items, diExportFlag = (exportFlag == 1), diExportModule = False, diLine = line }
+
+export parseImportItems items =
+  if isSym ")" then 0
+  else
+    let name = expectIdent () in
+    let kind =
+      if acceptSym "(" == 1 then
+        if isSym ".." then
+          let _ = padvance () in
+          let _ = expectSym ")" in
+          ImportAllCtors
+        else
+          let list = arrayNew () in
+          let _ = parseImportCtorList list in
+          let _ = expectSym ")" in
+          ImportCtorList list
+      else ImportName
+    in
+    let _ = arrayPush items (MkImportItem@{ iiName = name, iiKind = kind }) in
+    if acceptSym "," == 1 then parseImportItems items else 0
+
+export parseImportCtorList list =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush list (expectIdent ()) in
+    if acceptSym "," == 1 then parseImportCtorList list else 0
+
+export parseDeclName () =
+  if isSym "(" then
+    let _ = padvance () in
+    let t = pcur () in
+    let _ = if t.tk != TkSym then perr "expected operator name in parentheses" else 0 in
+    let _ = padvance () in
+    let _ = expectSym ")" in
+    tokStr t
+  else expectIdent ()
+
+export parseFixityDecl exportFlag line opKind =
+  let _ = padvance () in
+  let pt = pcur () in
+  let _ = if pt.tk != TkIntLit then perr "expected precedence in fixity declaration" else 0 in
+  let prec = tokInt pt in
+  let _ = padvance () in
+  let assoc = if opKind == "infixl" then 0 else if opKind == "infixr" then 1 else 2 in
+  let assocKind = if opKind == "infixl" then AssocLeft else if opKind == "infixr" then AssocRight else AssocNone in
+  let code = prec * 4 + assoc in
+  let ops = arrayNew () in
+  let _ = parseFixityOpList ops code in
+  let _ = expectNewlineOpt () in
+  DFixity@{ dfName = arrayGet ops 0, dfOps = ops, dfPrec = prec, dfAssoc = assocKind, dfExportFlag = (exportFlag == 1), dfLine = line }
+
+export parseFixityOpList ops code =
+  let t = pcur () in
+  if t.tk == TkSym || t.tk == TkIdent then
+    let _ = arrayPush ops (tokStr t) in
+    let _ = mapSet gFixities (tokStr t) code in
+    let _ = padvance () in
+    if acceptSym "," == 1 then parseFixityOpList ops code else 0
+  else perr "expected operator name in fixity declaration"
+
+export parseHeaderTail name exportFlag line =
+  if isSym ":" then
+    let _ = padvance () in
+    let stype = parseType () in
+    let _ = expectNewlineOpt () in
+    DSig@{ dsName = name, dsType = stype, dsIsAxiom = False, dsExportFlag = (exportFlag == 1), dsLine = line }
+  else
+    let pats = arrayNew () in
+    let _ = parseClausePats pats in
+    if isSym "|" then
+      let guards = arrayNew () in
+      let _ = parseGuardLines guards 0 in
+      let body = buildGuardedExpr guards in
+      DClause@{ dcName = name, dcPats = pats, dcBody = body, dcExportFlag = (exportFlag == 1), dcLine = line }
+    else if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && (ppeek 2).tk == TkSym && tokStr (ppeek 2) == "|" then
+      let _ = padvance () in
+      let _ = padvance () in
+      let guards = arrayNew () in
+      let _ = parseGuardLines guards 1 in
+      let _ = if (pcur ()).tk != TkDedent then perr "unterminated guarded clause" else 0 in
+      let _ = padvance () in
+      let body = buildGuardedExpr guards in
+      DClause@{ dcName = name, dcPats = pats, dcBody = body, dcExportFlag = (exportFlag == 1), dcLine = line }
+    else
+      let _ = expectSym "=" in
+      let body0 = parseRhs () in
+      let body = parseClauseWhere body0 in
+      DClause@{ dcName = name, dcPats = pats, dcBody = body, dcExportFlag = (exportFlag == 1), dcLine = line }
+
+export parseGuardLines guards inBlock =
+  if isSym "|" then
+    let _ = padvance () in
+    let cond = pExprStart () in
+    let _ = expectSym "=" in
+    let body = parseRhs () in
+    let otherwise = isOtherwiseExpr cond in
+    let _ = arrayPush guards { gCond = cond, gBody = body, gOtherwise = otherwise } in
+    let _ = pskipNewlines () in
+    let _ = if inBlock == 1 && (pcur ()).tk == TkNewline then padvance () else 0 in
+    parseGuardLines guards inBlock
+  else 0
+
+export isOtherwiseExpr e =
+  case e of
+    EVar name => name == "otherwise"
+    _ => False
+
+export buildGuardedExpr guards =
+  buildGuardedExprGo guards 0 (arrayLength guards)
+
+export buildGuardedExprGo guards i n =
+  if i >= n then
+    let msgParts = arrayNew () in
+    let _ = arrayPush msgParts (SpText "guard clause failed") in
+    let args = arrayNew () in
+    let _ = arrayPush args (EString msgParts) in
+    EApp (EVar "__vn_panic") args
+  else
+    let g = arrayGet guards i in
+    if g.gOtherwise then g.gBody
+    else EIf g.gCond g.gBody (buildGuardedExprGo guards (i + 1) n)
+
+export parseTopDecl () =
+  let exportFlagBox = arrayNew () in
+  let _ = arrayPush exportFlagBox 0 in
+  let _ = if acceptKw "export" == 1 then arraySet exportFlagBox 0 1 else 0 in
+  let exportFlag = arrayGet exportFlagBox 0 in
+  let t = pcur () in
+  if t.tk == TkSym && tokStr t == "(" then
+    let name = parseDeclName () in
+    parseHeaderTail name exportFlag t.tl
+  else
+    let _ = if t.tk != TkIdent then perr ("expected declaration, got " ++ describeTok t) else 0 in
+    let kw = tokStr t in
+    if kw == "import" then parseImport exportFlag t.tl
+    else if kw == "module" then
+      let _ = if exportFlag == 0 then perr "'module' is only valid after 'export'" else 0 in
+      let _ = padvance () in
+      let modname = parseQualifiedName () in
+      let alias = if acceptKw "as" == 1 then parseQualifiedName () else "" in
+      let _ = expectNewlineOpt () in
+      DImport@{ diModule = modname, diAlias = alias, diQualifiedOnly = False, diHasItems = False, diItems = arrayNew (), diExportFlag = True, diExportModule = True, diLine = t.tl }
+    else if kw == "data" || kw == "newtype" then parseData exportFlag kw t.tl
+    else if kw == "record" then parseRecordDecl exportFlag t.tl
+    else if kw == "effect" then parseEffect exportFlag t.tl 0
+    else if kw == "linear" && (ppeek 1).tk == TkIdent && tokStr (ppeek 1) == "effect" then
+      let _ = padvance () in
+      parseEffect exportFlag t.tl 1
+    else if kw == "axiom" then
+      let _ = padvance () in
+      let name = expectIdent () in
+      let _ = expectSym ":" in
+      let stype = parseType () in
+      let _ = expectNewlineOpt () in
+      DSig@{ dsName = name, dsType = stype, dsIsAxiom = True, dsExportFlag = (exportFlag == 1), dsLine = t.tl }
+    else if kw == "type" then parseTypeAlias exportFlag t.tl
+    else if kw == "infixl" || kw == "infixr" || kw == "infix" then
+      parseFixityDecl exportFlag t.tl kw
+    else if kw == "class" then parseClass exportFlag t.tl
+    else if kw == "instance" then parseInstance exportFlag t.tl
+    else if kw == "handler" then
+      perr "'handler' declarations are not part of the B0 subset"
+    else
+      let name = expectIdent () in
+      parseHeaderTail name exportFlag t.tl
+
+export nameHasUpper s =
+  nameHasUpperGo s 0 (strLength s)
+
+export nameHasUpperGo s i n =
+  if i >= n then 0
+  else
+    let c = strAt s i in
+    if c >= 65 && c <= 90 then 1 else nameHasUpperGo s (i + 1) n
+
+export skipToNewline () =
+  let t = pcur () in
+  if t.tk == TkNewline || t.tk == TkDedent || t.tk == TkEof then 0
+  else if t.tk == TkSym && tokStr t == "(" then
+    let _ = skipBalancedFromCurrent "(" ")" in
+    skipToNewline ()
+  else if t.tk == TkSym && tokStr t == "{" then
+    let _ = skipBalancedFromCurrent "{" "}" in
+    skipToNewline ()
+  else
+    let _ = padvance () in
+    skipToNewline ()
+
+export parseEffectParams params =
+  if (pcur ()).tk == TkNewline || (pcur ()).tk == TkEof then 0
+  else if acceptSym "(" == 1 then
+    let _ = parseEffectParamsParen params in
+    expectSym ")"
+  else if (pcur ()).tk == TkIdent then
+    let _ = arrayPush params (expectIdent ()) in
+    parseEffectParams params
+  else 0
+
+export parseEffectParamsParen params =
+  if isSym ")" then 0
+  else
+    let _ = arrayPush params (expectIdent ()) in
+    if acceptSym "," == 1 then parseEffectParamsParen params else 0
+
+export parseEffect exportFlag line isLinear =
+  let _ = expectKw "effect" in
+  let name = expectIdent () in
+  let _ = if nameHasUpper name == 1 then perr "effect name must be lowercase" else 0 in
+  let params = arrayNew () in
+  let _ = parseEffectParams params in
+  let _ = skipToNewline () in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after effect header" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented operation block after effect" else 0 in
+  let _ = padvance () in
+  let ops = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseEffectOps ops in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated effect declaration" else 0 in
+  let _ = padvance () in
+  DEffect@{ deName = name, deParams = params, deOps = ops, deExportFlag = (exportFlag == 1), deIsLinear = (isLinear == 1), deLine = line }
+
+export parseEffectOps ops =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated effect declaration"
+  else
+    let line = (pcur ()).tl in
+    let kind = parseHandlerKind () in
+    let opname = expectIdent () in
+    let _ = expectSym ":" in
+    let stype = parseType () in
+    let arity = arrowChainArity stype in
+    let _ = arrayPush ops (MkEffectOpDecl@{ eoName = opname, eoKind = kind, eoType = stype, eoArity = arity, eoLine = line }) in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseEffectOps ops
+
+export parseHandlerKind () =
+  if acceptKw "fun" == 1 then HkFun
+  else
+    let linearFlag = if acceptKw "linear" == 1 then 1 else 0 in
+    let finalFlag = if acceptKw "final" == 1 then 1 else 0 in
+    if acceptKw "ctl" == 1 then
+      if linearFlag == 1 then HkLinearCtl
+      else if finalFlag == 1 then HkFinalCtl
+      else HkCtl
+    else perr "expected fun or ctl operation clause"
+
+export parseHandlerLiteral () =
+  let _ = expectKw "handler" in
+  let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after 'handler'" in
+  let _ = if (pcur ()).tk != TkIndent then perr "expected indented handler clauses after 'handler'" else 0 in
+  let _ = padvance () in
+  let clauses = arrayNew () in
+  let retBox = arrayNew () in
+  let _ = arrayPush retBox Nothing in
+  let _ = pskipNewlines () in
+  let _ = parseHandleClauses clauses retBox in
+  let _ = if (pcur ()).tk != TkDedent then perr "unterminated handler literal" else 0 in
+  let _ = padvance () in
+  EHandler (arrayGet retBox 0) clauses
+
+export parseWithExpr () =
+  let _ = expectKw "with" in
+  let h = pPostfix () in
+  let comp = pUnary () in
+  let paramName = "__with_comp" in
+  let params = arrayNew () in
+  let _ = arrayPush params (PVar paramName) in
+  let thunk = ELam params comp in
+  let args = arrayNew () in
+  let _ = arrayPush args thunk in
+  EApp h args
+
+export isHandleClauseKwTok t =
+  t.tk == TkIdent && (tokStr t == "fun" || tokStr t == "ctl" || tokStr t == "return" || tokStr t == "linear" || tokStr t == "final")
+
+export isHandleClauseStartTok t prevT =
+  if t.tk != TkIdent then 0
+  else if tokStr t == "fun" || tokStr t == "return" || tokStr t == "linear" || tokStr t == "final" then 1
+  else if tokStr t == "ctl" then
+    if prevT.tk == TkIdent && (tokStr prevT == "linear" || tokStr prevT == "final") then 0 else 1
+  else 0
+
+export findHandleBraceIdx tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0 - 1
+    else if depth == 0 && t.tk == TkSym && tokStr t == "{" then
+      let nxt = tokenAt (i + 1) in
+      if isHandleClauseKwTok nxt then i
+      else findHandleBraceIdx tokens (i + 1) n 1
+    else if t.tk == TkSym && (tokStr t == "(" || tokStr t == "[" || tokStr t == "{") then
+      findHandleBraceIdx tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "]" || tokStr t == "}") then
+      findHandleBraceIdx tokens (i + 1) n (depth - 1)
+    else findHandleBraceIdx tokens (i + 1) n depth
+
+export findBraceCloseFrom tokens i n depth =
+  if i >= n then 0 - 1
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkEof then 0 - 1
+    else if t.tk == TkSym && tokStr t == "{" then findBraceCloseFrom tokens (i + 1) n (depth + 1)
+    else if t.tk == TkSym && tokStr t == "}" then
+      if depth <= 1 then i
+      else findBraceCloseFrom tokens (i + 1) n (depth - 1)
+    else findBraceCloseFrom tokens (i + 1) n depth
+
+export setReturnClause retBox pat body =
+  case arrayGet retBox 0 of
+    Just _ => perr "duplicate return clause in handle"
+    Nothing => arraySet retBox 0 (Just (MkReturnClause pat body))
+
+export parseHandleClauseSlice startIdx endIdx clauses retBox =
+  let savedTokens = pget 0 in
+  let savedPos = pget 1 in
+  let savedBroken = pget 2 in
+  let sub = arrayNew () in
+  let _ = copyArrayRange savedTokens startIdx endIdx sub in
+  let eofTok = mkToken TkEof TvNone 0 0 in
+  let _ = arrayPush sub eofTok in
+  let _ = pset 0 sub in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let _ =
+    if isKw "return" then
+      let _ = padvance () in
+      let pat = parsePatAtom () in
+      let _ = expectSym "->" in
+      let body = pExprStart () in
+      let _ = setReturnClause retBox pat body in
+      0
+    else
+      let line = (pcur ()).tl in
+      let kind = parseHandlerKind () in
+      let op = parseQualifiedName () in
+      let pats = arrayNew () in
+      let _ = parseHandleClausePats pats in
+      let _ = expectSym "->" in
+      let body = pExprStart () in
+      let _ = arrayPush clauses (MkHandlerClause kind op pats body line) in
+      0
+  in
+  let _ = pset 0 savedTokens in
+  let _ = pset 1 savedPos in
+  pset 2 savedBroken
+
+export parseBraceHandleClauses tokens startIdx closeIdx clauses retBox =
+  let startBox = arrayNew () in
+  let _ = arrayPush startBox (0 - 1) in
+  let _ = parseBraceHandleScan tokens startIdx closeIdx 0 startBox clauses retBox in
+  0
+
+export parseBraceHandleScan tokens i closeIdx depth startBox clauses retBox =
+  if i >= closeIdx then
+    let st = arrayGet startBox 0 in
+    if st >= 0 then parseHandleClauseSlice st closeIdx clauses retBox else 0
+  else
+    let t = arrayGet tokens i in
+    let prevT = if i > 0 then arrayGet tokens (i - 1) else mkToken TkEof TvNone 0 0 in
+    let _ =
+      if depth == 0 && isHandleClauseStartTok t prevT == 1 then
+        let st = arrayGet startBox 0 in
+        let _ = if st >= 0 then parseHandleClauseSlice st i clauses retBox else 0 in
+        arraySet startBox 0 i
+      else 0
+    in
+    let nextDepth =
+      if t.tk == TkSym && (tokStr t == "(" || tokStr t == "[" || tokStr t == "{") then depth + 1
+      else if t.tk == TkSym && (tokStr t == ")" || tokStr t == "]" || tokStr t == "}") then depth - 1
+      else depth
+    in
+    parseBraceHandleScan tokens (i + 1) closeIdx nextDepth startBox clauses retBox
+
+export parseHandle () =
+  let _ = expectKw "handle" in
+  let start = pget 1 in
+  let tokens = pget 0 in
+  let braceIdx = findHandleBraceIdx tokens start (arrayLength tokens) 0 in
+  if braceIdx >= 0 then
+    let comp = parseSliceExpr start braceIdx in
+    let closeIdx = findBraceCloseFrom tokens (braceIdx + 1) (arrayLength tokens) 1 in
+    let _ = if closeIdx < 0 then perr "unterminated brace handler block" else 0 in
+    let clauses = arrayNew () in
+    let retBox = arrayNew () in
+    let _ = arrayPush retBox Nothing in
+    let _ = parseBraceHandleClauses tokens (braceIdx + 1) closeIdx clauses retBox in
+    let _ = pset 1 (closeIdx + 1) in
+    EHandle comp (arrayGet retBox 0) clauses
+  else
+    let comp = pExprStart () in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else perr "expected newline after handle expression" in
+    let _ = if (pcur ()).tk != TkIndent then perr "expected indented handler clauses" else 0 in
+    let _ = padvance () in
+    let clauses = arrayNew () in
+    let retBox = arrayNew () in
+    let _ = arrayPush retBox Nothing in
+    let _ = pskipNewlines () in
+    let _ = parseHandleClauses clauses retBox in
+    let _ = if (pcur ()).tk != TkDedent then perr "unterminated handle expression" else 0 in
+    let _ = padvance () in
+    EHandle comp (arrayGet retBox 0) clauses
+
+export parseHandleClauses clauses retBox =
+  if (pcur ()).tk == TkDedent then 0
+  else if (pcur ()).tk == TkEof then perr "unterminated handle expression"
+  else
+    let _ =
+      if isKw "return" then
+        let _ = padvance () in
+        let pat = parsePatAtom () in
+        let _ = expectSym "->" in
+        let body = parseBranch () in
+        let _ = setReturnClause retBox pat body in
+        0
+      else
+        let line = (pcur ()).tl in
+        let kind = parseHandlerKind () in
+        let op = parseQualifiedName () in
+        let pats = arrayNew () in
+        let _ = parseHandleClausePats pats in
+        let _ = expectSym "->" in
+        let body = parseBranch () in
+        arrayPush clauses (MkHandlerClause kind op pats body line)
+    in
+    let _ = if (pcur ()).tk == TkNewline then padvance () else 0 in
+    let _ = pskipNewlines () in
+    parseHandleClauses clauses retBox
+
+export parseHandleClausePats pats =
+  if isSym "->" then 0
+  else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
+    perr "expected '->' in handler clause"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseHandleClausePats pats
+
+export parseClausePats pats =
+  if isSym "=" || isSym "|" then 0
+  else if (pcur ()).tk == TkNewline && (ppeek 1).tk == TkIndent && (ppeek 2).tk == TkSym && tokStr (ppeek 2) == "|" then 0
+  else if (pcur ()).tk == TkNewline || (pcur ()).tk == TkDedent || (pcur ()).tk == TkEof then
+    perr "expected '=' in function clause"
+  else
+    let _ = arrayPush pats (parsePatAtom ()) in
+    parseClausePats pats
+
+export prescanFixities tokens =
+  let n = arrayLength tokens in
+  let _ = prescanFixitiesGo tokens 0 n in
+  0
+
+export prescanFixitiesGo tokens i n =
+  if i >= n then 0
+  else
+    let t = arrayGet tokens i in
+    if t.tk == TkIdent && (tokStr t == "infixl" || tokStr t == "infixr" || tokStr t == "infix") then
+      let _ = prescanFixityAt tokens i n (tokStr t) in
+      prescanFixitiesGo tokens (i + 1) n
+    else prescanFixitiesGo tokens (i + 1) n
+
+export prescanFixityAt tokens i n kw =
+  if i + 2 < n then
+    let pt = arrayGet tokens (i + 1) in
+    let assoc = if kw == "infixl" then 0 else if kw == "infixr" then 1 else 2 in
+    if pt.tk == TkIntLit then
+      prescanFixityOps tokens (i + 2) n (tokInt pt * 4 + assoc)
+    else 0
+  else 0
+
+export prescanFixityOps tokens j n code =
+  if j >= n then 0
+  else
+    let ot = arrayGet tokens j in
+    if ot.tk == TkSym || ot.tk == TkIdent then
+      let _ = mapSet gFixities (tokStr ot) code in
+      if j + 1 < n then
+        let nt = arrayGet tokens (j + 1) in
+        if nt.tk == TkSym && tokStr nt == "," then prescanFixityOps tokens (j + 2) n code
+        else 0
+      else 0
+    else 0
+
+export parseModule name path =
+  let tokens = lexSource (readFile path) path in
+  let _ = prescanFixities tokens in
+  let _ = pset 0 tokens in
+  let _ = pset 1 0 in
+  let _ = pset 2 0 in
+  let _ = pset 3 path in
+  let decls = arrayNew () in
+  let _ = pskipNewlines () in
+  let _ = parseModuleDecls decls in
+  mkSurfaceModule name path decls
+
+export parseModuleDecls decls =
+  if (pcur ()).tk == TkEof then 0
+  else
+    let _ = arrayPush decls (parseTopDecl ()) in
+    let _ = pskipNewlines () in
+    parseModuleDecls decls

@@ -1,0 +1,429 @@
+import Compiler.Common.Ids
+import Compiler.Common.Util
+import Compiler.Codegen.Common
+import Compiler.Codegen.Dce
+import Compiler.Codegen.Emit
+import Compiler.Codegen.Lambdas
+import Compiler.Codegen.Split
+import Compiler.Core.Specialize
+import Compiler.Core.Syntax
+import Compiler.Core.Tables
+-- ---------------- top-level C generation ----------------
+
+export generateProgramC () =
+  let _ = monomorphizeProgram () in
+  let _ = computeReachability () in
+  let _ = if splitN () > 0 then prepareSplitGroups () else 0 in
+  let _ = collectLambdas () in
+  if splitN () > 0 then generateSplitC () else generateSingleC ()
+
+export generateSingleC () =
+  let out = arrayNew () in
+  let _ = arrayPush out "#include \"vn_rt.h\"\n#include <stdint.h>\n#include <stddef.h>\n\n" in
+  let _ = emitCtorGlobals out in
+  let _ = arrayPush out ("static Val vn_bool(int b) {\n  return b ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n}\n\n") in
+  let _ = emitPrototypes out in
+  let _ = arrayPush out "\n" in
+  let _ = emitCtorFns out in
+  let _ = emitFuncs out in
+  let _ = emitVals out in
+  let _ = emitLambdas out in
+  let _ = emitInit out in
+  let _ = emitCMain out in
+  cat out
+
+export defStorage () = if splitN () > 0 then "" else "static "
+
+export emitTarget out group =
+  if splitN () > 0 then
+    arrayGet (splitUnitBufs ()) (splitClampGroup group (splitMax1 (splitN ())))
+  else out
+
+export fillGroupBuffers units i n =
+  if i >= n then 0
+  else
+    let buf = arrayNew () in
+    let _ = arrayPush buf "#include \"vn_split.h\"\n\n" in
+    let _ = arrayPush units buf in
+    fillGroupBuffers units (i + 1) n
+
+export copyUnitTexts units i n out =
+  if i >= n then 0
+  else
+    let _ = arrayPush out (cat (arrayGet units i)) in
+    copyUnitTexts units (i + 1) n out
+
+export generateSplitC () =
+  let n = splitMax1 (splitN ()) in
+  let header = arrayNew () in
+  let units = arrayNew () in
+  let _ = setSplitBuffers header units in
+  let _ = fillGroupBuffers units 0 n in
+  let _ = arrayPush header "#ifndef VN_SPLIT_H\n#define VN_SPLIT_H\n#include \"vn_rt.h\"\n#include <stdint.h>\n#include <stddef.h>\n\n" in
+  let _ = emitCtorExterns header in
+  let _ = arrayPush header ("static inline Val vn_bool(int b) {\n  return b ? g_ctor_" ++ strFromInt (metaTrueId ()) ++ " : g_ctor_" ++ strFromInt (metaFalseId ()) ++ ";\n}\n\n") in
+  let _ = emitPrototypes header in
+  let _ = arrayPush header "\n#endif\n" in
+  let _ = emitCtorDefs (arrayGet units 0) in
+  let gen = arrayNew () in
+  let _ = emitCtorFns gen in
+  let _ = emitFuncs gen in
+  let _ = emitVals gen in
+  let _ = emitLambdas gen in
+  let _ = emitInit (arrayGet units 0) in
+  let _ = emitCMain (arrayGet units 0) in
+  let texts = arrayNew () in
+  let _ = copyUnitTexts units 0 n texts in
+  { header = cat header, units = texts }
+
+export emitCtorGlobals out =
+  let _ = emitCtorGlobalsGo out 0 (arrayLength gCtors) in
+  0
+
+export emitCtorGlobalsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("static Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorGlobalsGo out (i + 1) n
+
+export emitCtorExterns out =
+  let _ = emitCtorExternsGo out 0 (arrayLength gCtors) in
+  0
+
+export emitCtorExternsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("extern Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorExternsGo out (i + 1) n
+
+export emitCtorDefs out =
+  let _ = emitCtorDefsGo out 0 (arrayLength gCtors) in
+  0
+
+export emitCtorDefsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = arrayPush out ("Val g_ctor_" ++ strFromInt ci.ciId ++ ";\n") in
+    emitCtorDefsGo out (i + 1) n
+
+export emitPrototypes out =
+  let _ = emitFuncProtos out 0 (arrayLength gFuncs) in
+  let _ = emitValProtos out 0 (arrayLength gVals) in
+  let _ = emitCtorProtos out 0 (arrayLength gCtors) in
+  emitLamProtos out 0 (lamCount ())
+
+export emitFuncProtos out i n =
+  if i >= n then 0
+  else
+    let fi = arrayGet gFuncs i in
+    let _ = if isReachFn fi.fiId == 1 then arrayPush out (defStorage () ++ "Val " ++ fi.fiCName ++ "(Val *env, Val *args);\n") else 0 in
+    emitFuncProtos out (i + 1) n
+
+export emitValProtos out i n =
+  if i >= n then 0
+  else
+    let vi = arrayGet gVals i in
+    let _ = if isReachVal vi.viId == 1 then arrayPush out (defStorage () ++ "Val " ++ vi.viCName ++ "(void);\n") else 0 in
+    emitValProtos out (i + 1) n
+
+export emitCtorProtos out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity > 0 then
+      arrayPush out (defStorage () ++ "Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args);\n")
+    else 0 in
+    emitCtorProtos out (i + 1) n
+
+export emitLamProtos out i n =
+  if i >= n then 0
+  else
+    let _ =
+      if isReachLam i == 1 then
+        let job = arrayGet (cgJobs ()) i in
+        arrayPush out (defStorage () ++ "Val " ++ job.ljCName ++ "(Val *env, Val *args);\n")
+      else 0
+    in
+    emitLamProtos out (i + 1) n
+
+export emitCtorFns out =
+  let _ = emitCtorFnsGo out 0 (arrayLength gCtors) in
+  0
+
+export emitCtorFnsGo out i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity > 0 then
+      let pieces = arrayNew () in
+      let _ = arrayPush pieces (defStorage () ++ "Val fn_ctor_" ++ strFromInt ci.ciId ++ "(Val *env, Val *args) {\n") in
+      let _ = arrayPush pieces "  (void)env;\n" in
+      let _ = arrayPush pieces ("  return rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", " ++ strFromInt ci.ciArity ++ ", args);\n") in
+      let _ = arrayPush pieces "}\n" in
+      arrayPush (emitTarget out 0) (cat pieces)
+    else 0 in
+    emitCtorFnsGo out (i + 1) n
+
+export emitFuncs out =
+  let _ = emitFuncsGo out 0 (arrayLength gFuncs) in
+  0
+
+export emitFuncsGo out i n =
+  if i >= n then 0
+  else if isReachFn (arrayGet gFuncs i).fiId != 1 then
+    emitFuncsGo out (i + 1) n
+  else
+    let fi = arrayGet gFuncs i in
+    let clauses = fi.fiClauses in
+    let patsList = arrayNew () in
+    let bodies = arrayNew () in
+    let _ = emitFuncParts clauses 0 (arrayLength clauses) patsList bodies in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ fi.fiCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces "  (void)env;\n" in
+    let _ = arrayPush pieces ("  Val vn_la[" ++ strFromInt (maxArity1 fi.fiArity) ++ "];\n") in
+    let _ = arrayPush pieces "  Val vn_result = 0;\n" in
+    let _ = emitLoopArgInit pieces fi.fiArity in
+    let _ = arrayPush pieces "  args = vn_la;\n" in
+    let _ = arrayPush pieces "vn_loop_top: ;\n  {\n" in
+    let _ = emitTailMatch pieces patsList bodies fi.fiId fi.fiArity in
+    let _ = arrayPush pieces "  }\n" in
+    let _ = arrayPush pieces "vn_loop_done: ;\n" in
+    let _ = emitLoopArgRelease pieces fi.fiArity in
+    let _ = arrayPush pieces "  return vn_result;\n}\n" in
+    let _ = arrayPush (emitTarget out (splitFnGroup fi)) (cat pieces) in
+    emitFuncsGo out (i + 1) n
+
+export maxArity1 n = if n < 1 then 1 else n
+
+export emitLoopArgInit pieces arity =
+  if arity <= 0 then 0
+  else
+    let _ = arrayPush pieces ("  vn_la[" ++ strFromInt (arity - 1) ++ "] = rt_retain(args[" ++ strFromInt (arity - 1) ++ "]);\n") in
+    emitLoopArgInitRev pieces (arity - 1)
+
+export emitLoopArgInitRev pieces arity =
+  if arity <= 0 then 0
+  else
+    let i = arity - 1 in
+    let _ = arrayPush pieces ("  vn_la[" ++ strFromInt i ++ "] = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
+    emitLoopArgInitRev pieces i
+
+export emitLoopArgRelease pieces arity =
+  if arity <= 0 then 0
+  else
+    let i = arity - 1 in
+    let _ = arrayPush pieces ("  rt_release(vn_la[" ++ strFromInt i ++ "]);\n") in
+    emitLoopArgRelease pieces i
+
+export emitTailMatch out patsList bodies fiId arity =
+  let temps = arrayNew () in
+  let _ = emitTailScruts out temps arity 0 in
+  let matched = freshTmp () in
+  let _ = arrayPush out ("int " ++ matched ++ " = 0;\n") in
+  let _ = emitTailMatchAlts out patsList bodies 0 (arrayLength patsList) temps matched fiId in
+  let _ = arrayPush out ("if (!" ++ matched ++ ") rt_match_fail();\n") in
+  arrayPush out "goto vn_loop_done;\n"
+
+export emitTailScruts out temps arity i =
+  if i >= arity then 0
+  else
+    let t = freshTmp () in
+    let _ = arrayPush temps t in
+    let _ = arrayPush out ("VN_OWN Val " ++ t ++ " = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
+    emitTailScruts out temps arity (i + 1)
+
+export emitTailMatchAlts out patsList bodies i n temps matched fiId =
+  if i >= n then 0
+  else
+    let pats = arrayGet patsList i in
+    let bodyC = emitTailStmt (arrayGet bodies i) fiId in
+    let success = matched ++ " = 1;\n{\n" ++ bodyC ++ "\n}\n" in
+    let code = emitPats pats temps success 0 in
+    let _ = arrayPush out ("if (!" ++ matched ++ ") {\n" ++ code ++ "}\n") in
+    emitTailMatchAlts out patsList bodies (i + 1) n temps matched fiId
+
+export emitTailStmt e fiId =
+  let k = e.k in
+  if k == RLet then
+    "{ VN_OWN Val v_" ++ strFromInt e.id ++ " = " ++ emitExpr e.rhs ++ ";\n" ++ emitTailStmt e.body fiId ++ "\n}\n"
+  else if k == RIf then
+    "{ VN_OWN Val vn_tc = " ++ emitExpr e.cond ++ ";\nif (rt_is_ctor(vn_tc, " ++ strFromInt (metaTrueId ()) ++ ")) {\n" ++ emitTailStmt e.thenE fiId ++ "\n} else {\n" ++ emitTailStmt e.elseE fiId ++ "\n}\n}\n"
+  else if k == RCase then
+    emitTailCase e fiId
+  else if k == RAnnot then
+    emitTailStmt e.expr fiId
+  else if k == RApp && e.fn.k == RTopFn && e.fn.fn.fiId == fiId && arrayLength e.args == e.fn.fn.fiArity then
+    emitTailSelfCall e
+  else if k == RApp && e.fn.k == RTopFn && arrayLength e.args == e.fn.fn.fiArity then
+    emitTailTopCall e
+  else
+    "vn_result = " ++ emitExpr e ++ ";\ngoto vn_loop_done;\n"
+
+export emitTailTopCall e =
+  let et = emitArgsTemps e.args in
+  let fn = e.fn.fn in
+  "{\n" ++ et.decls ++ "vn_result = rt_tail_make(" ++ fn.fiCName ++ ", " ++ strFromInt (arrayLength et.names) ++ ", " ++ argsArrayExpr et.names ++ ");\n}\ngoto vn_loop_done;\n"
+
+export emitTailSelfCall e =
+  let args = e.args in
+  let n = arrayLength args in
+  let code = arrayNew () in
+  let _ = emitTailSelfArgs code args 0 n in
+  let _ = emitTailSelfTransfer code 0 n in
+  let _ = arrayPush code "goto vn_loop_top;\n" in
+  cat code
+
+export emitTailSelfArgs code args i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush code ("Val vn_ta_" ++ strFromInt i ++ " = " ++ emitExpr (arrayGet args i) ++ ";\n") in
+    emitTailSelfArgs code args (i + 1) n
+
+export emitTailSelfTransfer code i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush code ("rt_release(vn_la[" ++ strFromInt i ++ "]); vn_la[" ++ strFromInt i ++ "] = vn_ta_" ++ strFromInt i ++ ";\n") in
+    emitTailSelfTransfer code (i + 1) n
+
+export emitTailCase e fiId =
+  let out = arrayNew () in
+  let st = freshTmp () in
+  let matched = freshTmp () in
+  let _ = arrayPush out ("{\nVN_OWN Val " ++ st ++ " = " ++ emitExpr e.scrut ++ ";\nint " ++ matched ++ " = 0;\n") in
+  let _ = emitTailCaseAlts out e.alts 0 (arrayLength e.alts) st matched fiId in
+  let _ = arrayPush out ("if (!" ++ matched ++ ") rt_match_fail();\ngoto vn_loop_done;\n}\n") in
+  cat out
+
+export emitTailCaseAlts out alts i n st matched fiId =
+  if i >= n then 0
+  else
+    let a = arrayGet alts i in
+    let pats = arrayOf a.rpat in
+    let vals = arrayOf st in
+    let bodyC = emitTailStmt a.rbody fiId in
+    let success = matched ++ " = 1;\n{\n" ++ bodyC ++ "\n}\n" in
+    let code = emitPats pats vals success 0 in
+    let _ = arrayPush out ("if (!" ++ matched ++ ") {\n" ++ code ++ "}\n") in
+    emitTailCaseAlts out alts (i + 1) n st matched fiId
+
+export emitFuncParts clauses i n patsList bodies =
+  if i >= n then 0
+  else
+    let cl = arrayGet clauses i in
+    let _ = arrayPush patsList cl.rcPats in
+    let _ = arrayPush bodies cl.rcBody in
+    emitFuncParts clauses (i + 1) n patsList bodies
+
+export emitScrutArgs arity i out =
+  if i >= arity then 0
+  else
+    let _ = arrayPush out { k = RArg, idx = i } in
+    emitScrutArgs arity (i + 1) out
+
+export emitVals out =
+  let _ = emitValsGo out 0 (arrayLength gVals) in
+  0
+
+export emitValsGo out i n =
+  if i >= n then 0
+  else if isReachVal (arrayGet gVals i).viId != 1 then
+    emitValsGo out (i + 1) n
+  else
+    let vi = arrayGet gVals i in
+    let expr = emitExpr (arrayGet vi.viExprBox 0) in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ vi.viCName ++ "(void) {\n") in
+    let _ = arrayPush pieces "  static Val cell = 0;\n" in
+    let _ = arrayPush pieces "  if (cell == 0) {\n" in
+    let _ = arrayPush pieces ("    cell = " ++ expr ++ ";\n") in
+    let _ = arrayPush pieces "  }\n  return rt_retain(cell);\n}\n" in
+    let _ = arrayPush (emitTarget out (splitValGroup vi)) (cat pieces) in
+    emitValsGo out (i + 1) n
+
+export emitLambdas out =
+  let _ = emitLambdasGo out 0 (lamCount ()) in
+  0
+
+export emitLambdasGo out i n =
+  if i >= n then 0
+  else if isReachLam i != 1 then
+    emitLambdasGo out (i + 1) n
+  else
+    let job = arrayGet (cgJobs ()) i in
+    let pieces = arrayNew () in
+    let _ = arrayPush pieces (defStorage () ++ "Val " ++ job.ljCName ++ "(Val *env, Val *args) {\n") in
+    let _ = arrayPush pieces "  (void)env; (void)args;\n" in
+    let _ = emitLamEnvInit pieces job.ljFree 0 (arrayLength job.ljFree) in
+    let _ = emitLamArgInit pieces job.ljParams 0 (arrayLength job.ljParams) in
+    let body = emitExpr job.ljBody in
+    let _ = arrayPush pieces ("  return " ++ body ++ ";\n") in
+    let _ = arrayPush pieces "}\n" in
+    let _ = arrayPush (emitTarget out job.ljGroup) (cat pieces) in
+    emitLambdasGo out (i + 1) n
+
+export emitLamEnvInit pieces free i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush pieces ("  VN_OWN Val v_" ++ strFromInt (arrayGet free i) ++ " = rt_retain(env[" ++ strFromInt i ++ "]);\n") in
+    emitLamEnvInit pieces free (i + 1) n
+
+export emitLamArgInit pieces params i n =
+  if i >= n then 0
+  else
+    let _ = arrayPush pieces ("  VN_OWN Val v_" ++ strFromInt (arrayGet params i) ++ " = rt_retain(args[" ++ strFromInt i ++ "]);\n") in
+    emitLamArgInit pieces params (i + 1) n
+
+export emitInit out =
+  let pieces = arrayNew () in
+  let _ = arrayPush pieces "\nstatic void vn_init(void) {\n" in
+  let _ = emitInitCtors pieces 0 (arrayLength gCtors) in
+  let _ = arrayPush pieces "}\n\n" in
+  arrayPush out (cat pieces)
+
+export emitInitCtors pieces i n =
+  if i >= n then 0
+  else
+    let ci = arrayGet gCtors i in
+    let _ = if ci.ciArity == 0 then
+      arrayPush pieces ("  g_ctor_" ++ strFromInt ci.ciId ++ " = rt_alloc_adt(" ++ strFromInt ci.ciId ++ ", 0, NULL);\n")
+    else 0 in
+    let _ = arrayPush pieces ("  rt_register_ctor(" ++ strFromInt ci.ciId ++ ", " ++ cStrLit ci.ciName ++ ", " ++ strFromInt ci.ciArity ++ ");\n") in
+    emitInitCtors pieces (i + 1) n
+
+export mainPrintStmt () =
+  if metaPrintMain () == 1 then "  rt_print_main_result(vn_main_res);\n" else ""
+
+export emitCMain out =
+  let pieces = arrayNew () in
+  let _ = arrayPush pieces "int main(int argc, char **argv) {\n" in
+  let _ = arrayPush pieces "  rt_init();\n" in
+  let _ = arrayPush pieces "  rt_set_args(argc, argv);\n" in
+  let _ = arrayPush pieces "  vn_init();\n" in
+  let kind = metaMainKind () in
+  let _ =
+    if kind == 1 then
+      let fi = metaMainEntity () in
+      if fi.fiArity == 1 then
+        let _ = arrayPush pieces ("  VN_OWN Val vn_marg = rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ ");\n") in
+        arrayPush pieces ("  Val vn_main_res = rt_call_top(" ++ fi.fiCName ++ ", 1, &vn_marg);\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
+      else if fi.fiArity == 0 then
+        arrayPush pieces ("  Val vn_main_res = rt_call_top(" ++ fi.fiCName ++ ", 0, NULL);\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
+      else fail "main function arity must be 0 or 1"
+    else
+      let vi = metaMainEntity () in
+      if metaMainValueIsFn () == 1 then
+        let _ = arrayPush pieces ("  Val vn_mfn = " ++ vi.viCName ++ "();\n") in
+        let _ = arrayPush pieces ("  VN_OWN Val vn_marg = rt_retain(g_ctor_" ++ strFromInt (metaUnitId ()) ++ ");\n") in
+        let _ = arrayPush pieces "  Val vn_main_res = rt_force(rt_apply(vn_mfn, 1, &vn_marg));\n" in
+        let _ = arrayPush pieces "  rt_release(vn_mfn);\n" in
+        arrayPush pieces (mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
+      else
+        arrayPush pieces ("  Val vn_main_res = " ++ vi.viCName ++ "();\n" ++ mainPrintStmt () ++ "  rt_release(vn_main_res);\n")
+  in
+  let _ = arrayPush pieces "  return 0;\n}\n" in
+  arrayPush out (cat pieces)
+

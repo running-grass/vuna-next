@@ -1,2 +1,10 @@
 [package]
 name = "compiler"
+
+[dependencies]
+base = { path = "../base" }
+compiler-common = { path = "../compiler-common" }
+compiler-surface = { path = "../compiler-surface" }
+compiler-core = { path = "../compiler-core" }
+compiler-codegen = { path = "../compiler-codegen" }
+test = { path = "../test" }

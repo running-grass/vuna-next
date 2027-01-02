@@ -110,9 +110,9 @@ def measure_perf(runs: int = 3, only: str | None = None) -> int:
         lines = sum(sum(1 for _ in open(f, encoding="utf-8")) for f in files)
         print(f"seed/c: {len(files)} files, {total} bytes, {lines} lines")
         for rel in ["packages/compiler/apps/Main.vuna",
-                    "packages/compiler/lib/Compiler/Core/Types.vuna",
-                    "packages/compiler/lib/Compiler/Core/Infer.vuna",
-                    "prelude/Prelude.vuna"]:
+                    "packages/compiler-core/lib/Compiler/Core/Types.vuna",
+                    "packages/compiler-core/lib/Compiler/Core/Infer.vuna",
+                    "packages/prelude/lib/Prelude.vuna"]:
             fp = os.path.join(str(ROOT), rel)
             data = open(fp, "rb").read()
             print(f"{rel}: {len(data)} bytes, {len(data.splitlines())} lines")

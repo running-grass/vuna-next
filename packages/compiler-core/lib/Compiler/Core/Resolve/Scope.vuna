@@ -1,0 +1,226 @@
+import Compiler.Common.Util
+import Compiler.Surface.Ast
+import Compiler.Surface.Syntax
+-- ---------------------------------------------------------------
+-- Resolver
+-- ---------------------------------------------------------------
+
+-- gRs slots: 0 scopeValues, 1 scopeCtors, 2 scopeTypes, 3 qualifiers,
+-- 4 curPath, 5 curName
+export makeRs () =
+  let a = arrayNew () in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a "" in
+  let _ = arrayPush a (mapNew ()) in
+  let _ = arrayPush a (mapNew ()) in
+  a
+
+export gRs = makeRs ()
+export rScopeV () = arrayGet gRs 0
+export rScopeC () = arrayGet gRs 1
+export rScopeT () = arrayGet gRs 2
+export rQuals () = arrayGet gRs 3
+export rPath () = arrayGet gRs 4
+export rName () = arrayGet gRs 5
+export rScopeOps () = arrayGet gRs 6
+export rScopeEff () = arrayGet gRs 7
+
+export setRModule name path =
+  let _ = arraySet gRs 0 (mapNew ()) in
+  let _ = arraySet gRs 1 (mapNew ()) in
+  let _ = arraySet gRs 2 (mapNew ()) in
+  let _ = arraySet gRs 3 (mapNew ()) in
+  let _ = arraySet gRs 4 path in
+  let _ = arraySet gRs 5 name in
+  let _ = arraySet gRs 6 (mapNew ()) in
+  arraySet gRs 7 (mapNew ())
+
+export rFail msg = fail (rPath () ++ ": " ++ msg)
+
+export wrapFunc fi = { vk = 1, vobj = fi }
+export wrapVal vi = { vk = 2, vobj = vi }
+export wrapMethod mi = { vk = 3, vobj = mi }
+
+export exportEntry kind obj typeName ctors =
+  { ek = kind, eObj = obj, eTypeName = typeName, eCtors = ctors }
+
+export addExport info name entry =
+  let _ =
+    if entry.ek == EkValue then mapSet info.miExpVal name entry
+    else if entry.ek == EkCtor then mapSet info.miExpCtor name entry
+    else if entry.ek == EkEffect then mapSet info.miExpEff name entry
+    else if entry.ek == EkOp then mapSet info.miExpOp name entry
+    else mapSet info.miExpType name entry
+  in
+  0
+
+export bindEntries entries =
+  let scopeV = rScopeV () in
+  let scopeC = rScopeC () in
+  let scopeT = rScopeT () in
+  let _ = bindEntriesGo entries 0 (arrayLength entries) scopeV scopeC scopeT in
+  0
+
+export bindEntriesGo entries i n scopeV scopeC scopeT =
+  if i >= n then 0
+  else
+    let item = arrayGet entries i in
+    let name = item.seName in
+    let entry = item.seEntry in
+    let _ =
+      if entry.ek == EkValue then mapSet scopeV name entry.eObj
+      else if entry.ek == EkCtor then mapSet scopeC name entry.eObj
+      else if entry.ek == EkEffect then mapSet (rScopeEff ()) name entry.eObj
+      else if entry.ek == EkOp then mapSet (rScopeOps ()) name entry.eObj
+      else mapSet scopeT name entry.eObj
+    in
+    bindEntriesGo entries (i + 1) n scopeV scopeC scopeT
+
+export addExportEntries info entries =
+  let _ = addExportEntriesGo info entries 0 (arrayLength entries) in
+  0
+
+export addExportEntriesGo info entries i n =
+  if i >= n then 0
+  else
+    let item = arrayGet entries i in
+    let _ = addExport info item.seName item.seEntry in
+    addExportEntriesGo info entries (i + 1) n
+
+export bindAllExports info =
+  let scopeV = rScopeV () in
+  let scopeC = rScopeC () in
+  let scopeT = rScopeT () in
+  let _ = bindMapInto info.miExpVal scopeV in
+  let _ = bindMapInto info.miExpCtor scopeC in
+  let _ = bindMapInto info.miExpType scopeT in
+  let _ = bindMapInto info.miExpEff (rScopeEff ()) in
+  let _ = bindMapInto info.miExpOp (rScopeOps ()) in
+  0
+
+export bindMapInto src dst =
+  let keys = mapKeys src in
+  let _ = bindMapIntoGo keys 0 (arrayLength keys) src dst in
+  0
+
+export bindMapIntoGo keys i n src dst =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let entry = mapGet src k 0 in
+    let _ = mapSet dst k entry.eObj in
+    bindMapIntoGo keys (i + 1) n src dst
+
+export lookupRuntimeExport minfo member =
+  if mapHas minfo.miExpVal member then mapGet minfo.miExpVal member 0
+  else if mapHas minfo.miExpCtor member then mapGet minfo.miExpCtor member 0
+  else if mapHas minfo.miExpOp member then mapGet minfo.miExpOp member 0
+  else if mapHas minfo.miExpType member then rFail ("'" ++ minfo.miName ++ "." ++ member ++ "' is a type, not a value")
+  else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ member ++ "'")
+
+export lookupCtorExport minfo member =
+  if mapHas minfo.miExpCtor member then (mapGet minfo.miExpCtor member 0).eObj
+  else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ member ++ "'")
+
+export appendEntry out name entry =
+  let _ = arrayPush out { seName = name, seEntry = entry } in
+  0
+
+export collectAllExports minfo out =
+  let _ = collectMapEntries minfo.miExpVal out in
+  let _ = collectMapEntries minfo.miExpCtor out in
+  let _ = collectMapEntries minfo.miExpType out in
+  let _ = collectMapEntries minfo.miExpEff out in
+  let _ = collectMapEntries minfo.miExpOp out in
+  0
+
+export collectMapEntries src out =
+  let keys = mapKeys src in
+  let _ = collectMapEntriesGo keys 0 (arrayLength keys) src out in
+  0
+
+export collectMapEntriesGo keys i n src out =
+  if i >= n then 0
+  else
+    let k = arrayGet keys i in
+    let _ = appendEntry out k (mapGet src k 0) in
+    collectMapEntriesGo keys (i + 1) n src out
+
+export selectEntries minfo hasItems items =
+  let out = arrayNew () in
+  let _ = if hasItems then selectItems minfo items 0 (arrayLength items) out else collectAllExports minfo out in
+  out
+
+export importKindIsName kind =
+  case kind of
+    ImportName => 1
+    _ => 0
+
+export selectItems minfo items i n out =
+  if i >= n then 0
+  else
+    case arrayGet items i of
+      MkImportItem@{ iiName = name, iiKind = kind } =>
+        let isName = importKindIsName kind in
+        let hasT = mapHas minfo.miExpType name in
+        let hasV = mapHas minfo.miExpVal name in
+        let hasC = mapHas minfo.miExpCtor name in
+        let hasE = mapHas minfo.miExpEff name in
+        let hasO = mapHas minfo.miExpOp name in
+        let _ =
+          if hasE && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpEff name 0)
+          else if hasO && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpOp name 0)
+          else if hasT && (isName == 0 || (hasV == 0 && hasC == 0)) then
+            let tent = mapGet minfo.miExpType name 0 in
+            let _ = appendEntry out name tent in
+            case kind of
+              ImportAllCtors => addTypeAllCtors minfo name tent.eCtors out
+              ImportCtorList list => addTypeListCtors minfo name tent.eCtors list out
+              ImportName => 0
+          else if hasV && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpVal name 0)
+          else if hasC && isName == 1 then
+            appendEntry out name (mapGet minfo.miExpCtor name 0)
+          else rFail ("module '" ++ minfo.miName ++ "' does not export '" ++ name ++ "'")
+        in
+        selectItems minfo items (i + 1) n out
+
+export addTypeAllCtors minfo typeName ctorNames out =
+  let _ = addTypeAllCtorsGo minfo typeName ctorNames 0 (arrayLength ctorNames) out in
+  0
+
+export addTypeAllCtorsGo minfo typeName ctorNames i n out =
+  if i >= n then 0
+  else
+    let cn = arrayGet ctorNames i in
+    let _ =
+      if mapHas minfo.miExpCtor cn then
+        let ce = mapGet minfo.miExpCtor cn 0 in
+        if ce.eTypeName == typeName then appendEntry out cn ce else 0
+      else 0
+    in
+    addTypeAllCtorsGo minfo typeName ctorNames (i + 1) n out
+
+export addTypeListCtors minfo typeName ctorNames list out =
+  let _ = addTypeListCtorsGo minfo typeName ctorNames list 0 (arrayLength list) out in
+  0
+
+export addTypeListCtorsGo minfo typeName ctorNames list i n out =
+  if i >= n then 0
+  else
+    let cn = arrayGet list i in
+    let _ =
+      if mapHas minfo.miExpCtor cn && arrayHasStr ctorNames cn == 1 then
+        let ce = mapGet minfo.miExpCtor cn 0 in
+        if ce.eTypeName == typeName then appendEntry out cn ce
+        else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ typeName ++ "." ++ cn ++ "'")
+      else rFail ("module '" ++ minfo.miName ++ "' does not export constructor '" ++ typeName ++ "." ++ cn ++ "'")
+    in
+    addTypeListCtorsGo minfo typeName ctorNames list (i + 1) n out
+

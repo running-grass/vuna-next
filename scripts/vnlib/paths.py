@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 COMPILER_MAIN_REL = "packages/compiler/apps/Main.vuna"
 COMPILER_ROOT_REL = "packages/compiler"
-PRELUDE_REL = "prelude/Prelude.vuna"
+PRELUDE_REL = "packages/prelude/lib/Prelude.vuna"
 
 COMPILER_ROOT = ROOT / COMPILER_ROOT_REL
 PRELUDE = ROOT / PRELUDE_REL

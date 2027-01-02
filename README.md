@@ -22,7 +22,7 @@ guards 与 `(e : T)` 表达式类型标注；第九阶段加入 effect 参数、
 Nat 机器整数表示与完整 64 位 boxed 整数、互递归尾调用 trampoline、短期 `lib/Base*`
 兼容层，vuna bench 对 golden 通过 **91/93**（仅剩 `class_num` 与 `class_hkt` 的完整
 类型类/运算符重载/HKT 支持）；第十二阶段后续把纯 bench 兼容字符串/列表操作移到
-`lib/Base/Compat.vuna`（由 `Base.*` 重导出）、为代码生成加入从 `main` 出发的可达性
+`Base` 基础库、为代码生成加入从 `main` 出发的可达性
 裁剪（DCE），并将编译器源码渐进拆出 `Compiler.Ast/Util/State/Lexer/Parser` 五个模块；
 随后加入生成 C 粗粒度切分（`--split N`，现已设为项目默认 **8 组**；`--split 0`
 可回到单文件模式；4 组并行编译使自举 `build` 约 11.5 s → 4.07 s，生成 C 阶段本身
@@ -78,41 +78,60 @@ fixtures = { path = "../fixtures" }
 - 同包内模块查找优先级为 `tests/ > apps/ > lib/`（可见范围按当前模块上下文限定）；
 - 依赖只暴露其 `lib/` 模块，且只允许直接依赖；依赖环、缺失路径、模块歧义都会报错；
 - 未传 `--root` 时会从入口文件向上寻找包清单；`--prelude` 未指定时也会向上寻找
-  `prelude/Prelude.vuna`；
+  `packages/prelude/lib/Prelude.vuna`；
 - `vuna check <workspace 根>` 会按 `[workspace].members` 逐包检查。
 
-## 目录
+## 分包结构
+
+仓库已迁移为 workspace 多包布局：
 
 ```text
-packages/compiler/            自举编译器包（单包，内部分层）
-  vuna.toml                   [package] name = "compiler"（支持 workspace / 依赖清单）
-  apps/Main.vuna              编译器入口 / CLI（Apps.Main）
-  lib/Compiler/Base/          Util / Ids（通用工具、诊断、ID 计数）
-  lib/Compiler/Surface/       Syntax / Fixity / Lexer / Parser / Loader / Manifest / Toml
-  lib/Compiler/Core/          core IR、类型/效应/QTT、Resolve、Infer、ModuleCheck /
-                              ModuleResolve、Program、Specialize 等
-  lib/Compiler/Codegen/       Common / Split / Dce / FreeVars / Lambdas / Emit / Program
-  lib/Compiler/Tool/Test/     case.toml 发现 / 执行 / 断言 / 报告
-runtime/                      最小 C 运行时 vn_rt.h / vn_rt.c（无 GC，简单分配）
-prelude/                      隐式导入的 Prelude
-lib/                          短期 Base 兼容层（vuna lib 模块名）
-examples/                     示例
-tests/                        声明式 case.toml 测试夹具与 golden/错误输出
-  toml/                       编译器 TOML 解析器正例测试
-  toml_error/                 TOML 解析错误诊断测试
-packages/compiler/tests/     编译器模块级测试程序（如 TomlTest / TomlErrorTest）
-seed/c/                       自举 C 产物（8 组 split C：vn_split.h + vn_0.c..vn_7.c，提交进 git）
-scripts/                      仓库管理 CLI scripts/vn.py + 共享实现 scripts/vnlib/
-docs/                         设计与规范文档（见 docs/architecture.md）
+vuna.toml                         [workspace] 成员声明
+packages/
+  prelude/                        隐式导入的 Prelude（lib/Prelude.vuna）
+  base/                           标准基础库：Base.Util / Base.Data.* / Base.Container.* /
+                                  Base.Effect.* / Base.Mut 等非编译器专用逻辑与数据结构
+  test/                           顶层测试基础设施包：
+                                  Test.Manifest / Types / Runner / Process / Assert
+  compiler-common/                编译器专用公共层：Compiler.Common.Util / Ids
+  compiler-surface/               表面语言：Syntax / Fixity / Lexer / Parser / Loader / Manifest
+  compiler-core/                  核心语言：core IR / 类型 / 效应 / QTT / Resolve / Infer /
+                                  ModuleCheck / ModuleResolve / Program / Specialize
+  compiler-codegen/               core IR -> C：Common / Split / Dce / FreeVars / Lambdas / Emit / Program
+  compiler/                       自举编译器 CLI：apps/Main.vuna、Tool/Test/Driver 与集成测试
+runtime/                          最小 C 运行时 vn_rt.h / vn_rt.c
+examples/                         示例
+seed/c/                           自举 C 产物（8 组 split C，提交进 git）
+scripts/                          仓库管理 CLI scripts/vn.py + scripts/vnlib/
+docs/                             设计与规范文档
 ```
 
+每个包的测试位于自身 `tests/` 下，通过 `[test-dependencies]` 依赖顶层 `test` 包。
+`case.toml` 通过 `[executors]` 将 executor 名称映射到带模块限定名的函数，例如：
+
+```toml
+[executors]
+check = "Tests.Check.checkFile"
+
+[case]
+executor = "check"
+```
+
+各包在 `tests/Tests/*.vuna` 中定义自己的 executor 集合，executor 名称带包前缀并全局唯一
+（如 `base-*`、`common-*`、`surface-*`、`core-*`、`codegen-*`、`compiler-*`）。
+`vuna test <包目录>` 读取包内所有 `case.toml` 的 `[executors]` 映射，生成并编译临时 driver，
+再通过 `Test.Runner` 执行对应用例。测试按职责分布：基础库/公共层做直接单元测试，
+surface/core 主要用 `check` / `check-error`，codegen 负责运行时测试，compiler app 负责
+CLI / package / workspace 集成测试。
+
+## 路线
 ## 路线
 
 - **B0（已完成，stage0 已删除）**：Python 引导编译器打通管线与运行时
 - **B1（已完成）**：Bootstrap 子集自写编译器并自举；生成的 C 提交到
   `seed/c/`（8 组 split C），生成 C 固定点
 - **B2（已完成）**：类型语法 AST、带签名定义检查、ADT / 记录 / 泛型检查、
-  穷尽匹配检查；负例测试在 `tests/errors/`
+  穷尽匹配检查；负例测试在 `packages/<pkg>/tests/check_errors/`
 - **B3（已完成）**：Koka 式效应系统——效应行多态、`effect` 声明、`handle` handler、
   一次性续延运行时；正负例测试覆盖效应泄漏、handler 缺 op / kind 不匹配、一次性续延
 - **B4（已完成）**：多重量与擦除（0/1/ω）、依赖 Pi、归纳族（索引数据类型）、
@@ -129,7 +148,7 @@ docs/                         设计与规范文档（见 docs/architecture.md�
   class/instance/deriving、命名字段构造子、括号内布局、impossible/guards/类型标注、
   effect 参数/跨模块 effect/一等 handler、Char/Float/完整转义、类型别名/Sigma/等式/
   类型层 Plus 归约；第十二阶段补齐花括号 handler/跨行续行/64-bit 运行时/尾调用
-  trampoline 与短期 `lib/Base*` 兼容层，bench 91/93；随后加入 Prelude/Base 兼容
+  trampoline 与`Base` 基础库，bench 91/93；随后加入 Prelude/Base 兼容
   helper 分层、生成 C 的可达性裁剪（DCE）与编译器源码渐进模块切分、生成 C 粗粒度切分
   （默认 8 组）；第十五阶段实现类型类约束/运算符与字面量重载/HKT 与单态化特化，
   bench 提升到 **93/93**。完整 typed 编译器源码重写与后续前端/标准库细节仍在继续；

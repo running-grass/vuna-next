@@ -62,12 +62,12 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 
 ### C. 纯旧仓库兼容债（清理时删除/隔离）
 
-- `packages/compiler/lib/Compiler/Surface/Lexer.vuna`：
+- `packages/compiler-surface/lib/Compiler/Surface/Lexer.vuna`：
   - `@vuna@...` 内部标识符扫描；
   - 标识符尾部 `!`；
   - `\$` 转义；
   - 放宽 `consistent indentation` / 残余缩进逻辑（若 0.2 不需要旧式宽松布局）。
-- `packages/compiler/lib/Compiler/Core/{Resolve/Expr,ModuleResolve,Infer}.vuna`：
+- `packages/compiler-core/lib/Compiler/Core/{Resolve/Expr,ModuleResolve,Infer}.vuna`：
   - 旧内部原语/宏占位内置：`log!`、`mark!`、`name!`、大量 `@vuna@*`/`prim_*`/`float*` 占位；
   - 同名构造子启发式：`Rt*` 偏好 `IrRtContractSym`、`UnknownClass`/`AmbiguousName`
     偏好 `RnError`；
@@ -77,17 +77,17 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
   - 合成索引参数的兼容 mask/擦除逻辑；
   - `export import` 的旧仓库特判与旧式限定导出名容错（若新规范不采用）；
   - 旧 `selectItems` 按末段名容错等。
-- `prelude/Prelude.vuna`：
+- `packages/prelude/lib/Prelude.vuna`：
   - `IoResult` / `IoRead` 旧内部类型；
   - `Collection` / `Convert` / `ConvertMaybe` 等仅旧仓库需要的临时类；
   - 基于 `showValue` 的 `compare` / `clamp` 等临时实现；
   - 仅为旧仓库补的 API（部分可迁到未来正式标准库，但需重新设计）。
-- `lib/Base/**` / `lib/Prelude/**`：
+- `packages/base/**` / `packages/prelude/**`：
   - 当前 WIP 新增的 `Sequence`/`Set`/`Stack`/`Effect*`/`Prelude/*` 等旧仓库闭包兼容模块；
   - 对既有短期 bench 兼容层的本轮扩展（`Map`/`Queue`/`Array`/`List`/`Vec`/`Bits`/`Compat`）。
-  - 注意：基线的短期 `lib/Base` 兼容层仍服务于 bench 93/93，清理时先保留基线版本；
+  - 注意：基线的短期 `Base` 标准基础库仍服务于 bench 93/93，清理时先保留基线版本；
     是否把 `lib/` 演进成正式标准库需要单独设计，不能把旧兼容层直接当 0.2 标准库。
-- `packages/compiler/lib/Compiler/Core/Tables.vuna`（原 `State.vuna`）中为兼容生成新增的字段：
+- `packages/compiler-core/lib/Compiler/Core/Tables.vuna`（原 `State.vuna`）中为兼容生成新增的字段：
   - `gRecordFieldNames`、`gFieldSelectorFns`（若要正式支持记录字段选择器则重写）。
 - `docs/compat.md`：归档或删除，不作为 0.2 规范；后续由正式语言参考取代。
 
@@ -135,7 +135,7 @@ Vuna Next 不再以“兼容旧 vuna 仓库闭包”为验收目标，而是作�
 ### Phase 3：标准库与运行时
 
 - 设计 Vuna Next 正式标准库（`Prelude` + 模块化 `Data`/`Container`/`Effect`/`IO`）；
-- 逐步替换基线短期 `lib/Base` 兼容层；
+- 逐步替换基线短期 `Base` 标准基础库；
 - 补齐真实运行时语义：IO、文件系统、进程、环境、时间、字符串/数组/容器；
 - 核心路径移除 `rt_vuna_stub`，只保留明确标注的实验/占位接口；
 - 增补运行时正负例测试。

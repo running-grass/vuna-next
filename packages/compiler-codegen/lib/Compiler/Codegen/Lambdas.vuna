@@ -1,0 +1,119 @@
+import Compiler.Common.Util
+import Compiler.Codegen.Common
+import Compiler.Codegen.Dce
+import Compiler.Codegen.FreeVars
+import Compiler.Codegen.Split
+import Compiler.Core.Syntax
+import Compiler.Core.Tables
+-- ---------------- lambda collection ----------------
+
+export collectLambdas () =
+  let _ = collectOverFuncs 0 (arrayLength gFuncs) in
+  let _ = collectOverVals 0 (arrayLength gVals) in
+  0
+
+export collectOverFuncs fiIdx n =
+  if fiIdx >= n then 0
+  else
+    let fi = arrayGet gFuncs fiIdx in
+    let _ =
+      if isReachFn fi.fiId == 1 then
+        let _ = setCollectGroup (if splitN () > 0 then splitFnGroup fi else 0) in
+        let cls = fi.fiClauses in
+        collectOverClauses cls 0 (arrayLength cls)
+      else 0
+    in
+    collectOverFuncs (fiIdx + 1) n
+
+export collectOverClauses cls i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet cls i).rcBody in
+    collectOverClauses cls (i + 1) n
+
+export collectOverVals viIdx n =
+  if viIdx >= n then 0
+  else
+    let vi = arrayGet gVals viIdx in
+    let _ = if isReachVal vi.viId == 1 then
+      let _ = setCollectGroup (if splitN () > 0 then splitValGroup vi else 0) in
+      collectExpr (arrayGet vi.viExprBox 0)
+    else 0 in
+    collectOverVals (viIdx + 1) n
+
+export collectExpr e =
+  let _ =
+    if e.k == RLam then
+      let job = { ljLid = e.lid, ljParams = e.paramIds, ljBody = e.body, ljFree = freeIdsOf e, ljCName = "fn_lam_" ++ strFromInt e.lid, ljGroup = collectGroup () } in
+      arrayEnsureSet (cgJobs ()) e.lid job
+    else 0
+  in
+  let _ =
+    if e.k == RInterp then collectExprsInterp e.parts 0 (arrayLength e.parts)
+    else if e.k == RApp then
+      let _ = collectExpr e.fn in
+      collectExprs e.args 0 (arrayLength e.args)
+    else if e.k == RLet then
+      let _ = collectExpr e.rhs in
+      collectExpr e.body
+    else if e.k == RIf then
+      let _ = collectExpr e.cond in
+      let _ = collectExpr e.thenE in
+      collectExpr e.elseE
+    else if e.k == RCase then
+      let _ = collectExpr e.scrut in
+      collectOverCaseAlts e.alts 0 (arrayLength e.alts)
+    else if e.k == RLam then
+      collectExpr e.body
+    else if e.k == RHandle then
+      let _ = collectExpr e.compLam in
+      let _ = collectExpr e.retLam in
+      collectHandleClauses e.clauses 0 (arrayLength e.clauses)
+    else if e.k == RRecord then
+      collectOverFieldVals e.fields 0 (arrayLength e.fields)
+    else if e.k == RRecordUpdate then
+      let _ = collectExpr e.base in
+      collectOverFieldVals e.fields 0 (arrayLength e.fields)
+    else if e.k == RProj then collectExpr e.base
+    else if e.k == RTuple then collectExprs e.items 0 (arrayLength e.items)
+    else if e.k == RBinOp then
+      let _ = collectExpr e.lhs in
+      collectExpr e.rhs
+    else if e.k == RUnOp then collectExpr e.operand
+    else if e.k == RAnnot then collectExpr e.expr
+    else if e.k == RImpossible then 0
+    else 0
+  in
+  0
+
+export collectHandleClauses clauses i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet clauses i).hcLambda in
+    collectHandleClauses clauses (i + 1) n
+
+export collectExprsInterp parts i n =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then collectExpr p.pv else 0 in
+    collectExprsInterp parts (i + 1) n
+
+export collectExprs arr i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet arr i) in
+    collectExprs arr (i + 1) n
+
+export collectOverCaseAlts alts i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet alts i).rbody in
+    collectOverCaseAlts alts (i + 1) n
+
+export collectOverFieldVals fields i n =
+  if i >= n then 0
+  else
+    let _ = collectExpr (arrayGet fields i).val in
+    collectOverFieldVals fields (i + 1) n
+

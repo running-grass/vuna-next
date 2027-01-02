@@ -1,0 +1,44 @@
+-- | List helpers for the standard base library.
+
+
+
+export range i n = if n <= i then Nil else Cons i (range (i + 1) n)
+
+
+export concatMap : (a -> List b) -> List a -> List b
+concatMap f xs = flatMap f xs
+
+splitAtList k xs =
+  if k <= 0 then
+    (Nil, xs)
+  else
+    case xs of
+      Nil => (Nil, Nil)
+      Cons y ys =>
+        case splitAtList (k - 1) ys of
+          (a, b) => (Cons y a, b)
+
+mergeBy le a b =
+  case a of
+    Nil => b
+    Cons x xs =>
+      case b of
+        Nil => a
+        Cons y ys =>
+          if le x y then Cons x (mergeBy le xs b) else Cons y (mergeBy le a ys)
+
+sortByGo le xs =
+  let n = length xs in
+  if n <= 1 then xs
+  else
+    let
+      p = splitAtList (n / 2) xs
+    in mergeBy le (sortByGo le (fst p)) (sortByGo le (snd p))
+
+export sortBy : (a -> a -> Bool) -> List a -> List a
+sortBy le xs = sortByGo le xs
+
+strLe a b = a <= b
+
+export mergeSort : List String -> List String
+mergeSort xs = sortBy strLe xs

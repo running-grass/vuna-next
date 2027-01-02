@@ -1,7 +1,0 @@
-[case]
-name = "workspace_deps"
-executor = "package"
-entry = "app/apps/Main.vuna"
-root = "app"
-expected = "expected.out"
-timeout = 30

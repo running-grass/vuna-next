@@ -24,7 +24,7 @@ Sigma/等式/Plus 归约以及扩充后的 Prelude）；每项测 3 次，`vn.py
 | 文件 | B4 | B5 | B6 |
 |---|---:|---:|---:|
 | `packages/compiler/apps/Main.vuna` | 221,883 B（~217 KiB，6599 行） | 222,527 B（~217 KiB，6600 行） | 284,945 B（~278 KiB，8125 行） |
-| `prelude/Prelude.vuna` | 92 行 | 92 行 | 8,068 B（314 行） |
+| `packages/prelude/lib/Prelude.vuna` | 92 行 | 92 行 | 8,068 B（314 行） |
 | 生成 C `seed/c/vuna-seed.c` | 1,254,649 B（~1.20 MiB） | 1,589,538 B（~1.52 MiB） | 2,042,225 B（~1.95 MiB） |
 | seed 二进制（`cc -O2`） | 437,776 B（~428 KiB） | 885,832 B（~866 KiB） | 1,093,896 B（~1.04 MiB） |
 | 测试数（正例 + 负例 + 运行时错误 + 包） | 36 | 37 | 58 |
@@ -47,7 +47,7 @@ vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hk
 
 #### 第十三阶段：helper 分层 + 可达性裁剪（DCE）+ 源码渐进切分
 
-在把纯 bench 兼容字符串/列表 helper 移到 `lib/Base/Compat.vuna`、为 `emit` 加入从
+在把纯 bench 兼容字符串/列表 helper 移到 `packages/base/lib/Base/Data/String.vuna`、为 `emit` 加入从
 `main` 出发的可达性裁剪（只生成可达函数/值/lambda）并拆分编译器源码模块后测得
 （同机，3/2 次范围）：
 
@@ -62,8 +62,8 @@ vuna bench 程序对照 golden 通过 **91/93**（仅剩 `class_num`、`class_hk
 |---|---:|---:|
 | `packages/compiler/apps/Main.vuna` | 8,905 行 / 约 320 KiB | 5,944 行 / 约 215 KiB |
 | `packages/compiler/lib/Compiler/*.vuna` | - | 5 模块共 3,180 行（Ast 165 / Util 150 / State 49 / Lexer 613 / Parser 2,203） |
-| `prelude/Prelude.vuna` | 514 行 | 343 行 |
-| `lib/Base/Compat.vuna` | - | 171 行 |
+| `packages/prelude/lib/Prelude.vuna` | 514 行 | 343 行 |
+| `packages/base/lib/Base/Data/String.vuna` | - | 171 行 |
 | 生成 C `seed/c/vuna-seed.c` | 110,466 行 / 2,678,302 B | 104,695 行 / 2,553,029 B |
 | 生成 C 中 `static Val fn_*` | 1,966 | 1,766 |
 
@@ -164,7 +164,7 @@ C 编译阶段（`cc -O2 -std=gnu11 -w`，单文件含 runtime 链接；split �
 |---|---:|
 | `packages/compiler/apps/Main.vuna` | 7,243 行 |
 | 编译器子模块（Ast/Lexer/Parser/State/Util） | 166 / 613 / 2,255 / 49 / 150 行 |
-| `prelude/Prelude.vuna` | 426 行 |
+| `packages/prelude/lib/Prelude.vuna` | 426 行 |
 | `seed/c/vuna-seed.c` | 121,681 行 / 2,979,725 B |
 | seed 二进制（`cc -O2`） | 1,665,840 B |
 | 测试数 | 60（正例 + 负例 + 运行时错误 + 包） |
@@ -255,8 +255,8 @@ C 固定点（不编译单文件 C）。
 | `check packages/compiler --root packages/compiler`（目录全量，34 目标文件 / 35 模块） | **0.586–0.600 s**（avg 0.593） | **29.3–29.6 MiB**（avg 29.4） |
 | `emit-c packages/compiler/apps/Main.vuna` 默认 split 8 | **0.667–0.687 s**（avg 0.676） | **35.8–35.9 MiB**（avg 35.8） |
 | `emit-c packages/compiler/apps/Main.vuna --split 0` | **0.665–0.684 s**（avg 0.674） | **35.5–36.0 MiB**（avg 35.8） |
-| `check tests/cases/01_hello.vuna` | **0.039–0.043 s**（avg 0.042） | **8.8 MiB** |
-| `emit-c tests/cases/01_hello.vuna --split 0` | **0.038–0.041 s**（avg 0.039） | **8.8 MiB** |
+| `check packages/compiler-codegen/tests/run/hello.vuna` | **0.039–0.043 s**（avg 0.042） | **8.8 MiB** |
+| `emit-c packages/compiler-codegen/tests/run/hello.vuna --split 0` | **0.038–0.041 s**（avg 0.039） | **8.8 MiB** |
 
 观察：
 
@@ -277,9 +277,9 @@ TMPDIR=/path/on/disk ./scripts/vn.py check-selfhost
 
 # 粗粒度切分 C（实验）
 ./seed/bin/vuna-seed build packages/compiler/apps/Main.vuna -o /tmp/seed-split \
-  --root packages/compiler --prelude prelude/Prelude.vuna --split 4
+  --root packages/compiler --prelude packages/prelude/lib/Prelude.vuna --split 4
 ./seed/bin/vuna-seed emit-c packages/compiler/apps/Main.vuna -o /tmp/split-c \
-  --root packages/compiler --prelude prelude/Prelude.vuna --split 4
+  --root packages/compiler --prelude packages/prelude/lib/Prelude.vuna --split 4
 ```
 
 自举 C 固定点（seed1/seed2 生成的 C 逐字节一致）、默认 8 组 split 固定点与 **71/71**

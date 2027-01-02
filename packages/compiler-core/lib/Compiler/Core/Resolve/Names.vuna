@@ -1,0 +1,112 @@
+import Compiler.Common.Util
+import Compiler.Core.Resolve.Scope
+import Compiler.Core.Tables
+-- ---------------- name helpers ----------------
+
+export stringContainsDot s =
+  charInString s 46 == 1
+
+export splitDots s =
+  let out = arrayNew () in
+  let start = arrayNew () in
+  let _ = arrayPush start 0 in
+  let _ = splitDotsGo s 0 (strLength s) start out in
+  out
+
+export splitDotsGo s i n start out =
+  if i >= n then
+    let st = arrayGet start 0 in
+    let _ = arrayPush out (strSubstring st (n - st) s) in
+    0
+  else if strAt s i == 46 then
+    let st = arrayGet start 0 in
+    let _ = arrayPush out (strSubstring st (i - st) s) in
+    let _ = arraySet start 0 (i + 1) in
+    splitDotsGo s (i + 1) n start out
+  else
+    splitDotsGo s (i + 1) n start out
+
+export joinSegs segs count =
+  let parts = arrayNew () in
+  let _ = joinSegsGo segs count 0 parts in
+  cat (joinWith parts ".")
+
+export joinSegsGo segs count i parts =
+  if i >= count then 0
+  else
+    let _ = arrayPush parts (arrayGet segs i) in
+    joinSegsGo segs count (i + 1) parts
+
+export lastDottedSegment s =
+  let segs = splitDots s in
+  arrayGet segs (arrayLength segs - 1)
+
+export lookupScopeValue name scope =
+  if mapHas scope name then { ok = 1, id = mapGet scope name 0 }
+  else { ok = 0, id = 0 }
+
+export resolveCtorName name =
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    resolveQualifiedCtor segs m (m - 1)
+  else
+    if mapHas (rScopeC ()) name then mapGet (rScopeC ()) name 0
+    else rFail ("unknown constructor '" ++ name ++ "'")
+
+export hasCtorName name =
+  if stringContainsDot name then
+    let segs = splitDots name in
+    let m = arrayLength segs in
+    if m < 2 then 0
+    else
+      let qual = joinSegs segs (m - 1) in
+      let member = arrayGet segs (m - 1) in
+      if mapHas (rQuals ()) qual then
+        let minfo = mapGet (rQuals ()) qual 0 in
+        if mapHas minfo.miExpCtor member then 1 else 0
+      else 0
+  else if mapHas (rScopeC ()) name then 1 else 0
+
+export resolveQualifiedCtor segs m k =
+  if k < 1 then rFail "unknown module qualifier in constructor"
+  else
+    let cand = joinSegs segs k in
+    if mapHas (rQuals ()) cand then
+      let minfo = mapGet (rQuals ()) cand 0 in
+      let member = arrayGet segs k in
+      lookupCtorExport minfo member
+    else resolveQualifiedCtor segs m (k - 1)
+
+export arraySliceFrom arr start =
+  let out = arrayNew () in
+  let _ = copyArrayRange arr start (arrayLength arr) out in
+  out
+
+export lookupSimpleCtor name =
+  if mapHas (rScopeC ()) name then mapGet (rScopeC ()) name 0
+  else if name == "Cons" && mapHas (rScopeC ()) "::" then mapGet (rScopeC ()) "::" 0
+  else rFail ("constructor '" ++ name ++ "' is not in scope")
+
+export findCtorIdByName name =
+  findCtorIdByNameGo name 0 (arrayLength gCtors)
+
+export findCtorIdByNameGo name i n =
+  if i >= n then 0 - 1
+  else
+    let ci = arrayGet gCtors i in
+    if ci.ciName == name then ci.ciId else findCtorIdByNameGo name (i + 1) n
+
+export findPreludeCtorId name =
+  findPreludeCtorIdGo name 0 (arrayLength gCtors)
+
+export findPreludeCtorIdGo name i n =
+  if i >= n then 0 - 1
+  else
+    let ci = arrayGet gCtors i in
+    if ci.ciModule == "Prelude" && ci.ciName == name then ci.ciId else findPreludeCtorIdGo name (i + 1) n
+
+export lookupConsCtor () = lookupSimpleCtor "Cons"
+export lookupNilCtor () = lookupSimpleCtor "Nil"
+export lookupUnitCtor () = lookupSimpleCtor "Unit"
+

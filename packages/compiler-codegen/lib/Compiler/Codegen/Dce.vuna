@@ -1,0 +1,232 @@
+import Compiler.Common.Util
+import Compiler.Codegen.Common
+import Compiler.Codegen.Split
+import Compiler.Core.Syntax
+import Compiler.Core.Tables
+-- ---------------- reachability / dead code pruning ----------------
+
+export makeReach () =
+  let a = arrayNew () in
+  let _ = arrayPush a (arrayNew ()) in -- 0 fn flags
+  let _ = arrayPush a (arrayNew ()) in -- 1 val flags
+  let _ = arrayPush a (arrayNew ()) in -- 2 fn queue
+  let _ = arrayPush a (arrayNew ()) in -- 3 val queue
+  let _ = arrayPush a 0 in -- 4 fn q pos
+  let _ = arrayPush a 0 in -- 5 val q pos
+  let _ = arrayPush a (arrayNew ()) in -- 6 lam flags
+  a
+
+export gReach = makeReach ()
+export reachFnFlags () = arrayGet gReach 0
+export reachValFlags () = arrayGet gReach 1
+export reachFnQ () = arrayGet gReach 2
+export reachValQ () = arrayGet gReach 3
+export reachLamFlags () = arrayGet gReach 6
+
+export reachFlagGet flags id =
+  if id < arrayLength flags then arrayGet flags id else 0
+
+export isReachFn id = reachFlagGet (reachFnFlags ()) id
+export isReachVal id = reachFlagGet (reachValFlags ()) id
+export isReachLam id = reachFlagGet (reachLamFlags ()) id
+
+export markReachFn fi =
+  if isReachFn fi.fiId == 1 then 0
+  else
+    let _ = arrayEnsureSet (reachFnFlags ()) fi.fiId 0 in
+    let _ = arraySet (reachFnFlags ()) fi.fiId 1 in
+    arrayPush (reachFnQ ()) fi
+
+export markReachVal vi =
+  if isReachVal vi.viId == 1 then 0
+  else
+    let _ = arrayEnsureSet (reachValFlags ()) vi.viId 0 in
+    let _ = arraySet (reachValFlags ()) vi.viId 1 in
+    arrayPush (reachValQ ()) vi
+
+export markReachLam lid =
+  if isReachLam lid == 1 then 0
+  else
+    let _ = arrayEnsureSet (reachLamFlags ()) lid 0 in
+    arraySet (reachLamFlags ()) lid 1
+
+export markReachMethod meth =
+  if arrayLength meth.implBox > 0 then
+    let impl = arrayGet meth.implBox 0 in
+    if impl.vk == 1 then markReachFn impl.vobj else 0
+  else
+    let keys = mapKeys gInstances in
+    markReachDynamic keys 0 (arrayLength keys) meth
+
+export markReachDynamic keys i n meth =
+  if i >= n then 0
+  else
+    let inst = mapGet gInstances (arrayGet keys i) 0 in
+    let _ =
+      if inst.inClass.clName == meth.meth.meClass.clName && mapHas inst.inMethods meth.meth.meName then
+        let wrapper = mapGet inst.inMethods meth.meth.meName 0 in
+        if wrapper.vk == 1 then markReachFn wrapper.vobj else 0
+      else 0
+    in
+    markReachDynamic keys (i + 1) n meth
+
+export reachWalk e =
+  if e.k == RTopFn then markReachFn e.fn
+  else if e.k == RTopVal then markReachVal e.val
+  else if e.k == RMethod then markReachMethod e
+  else if e.k == RInterp then reachWalkInterp e.parts 0 (arrayLength e.parts)
+  else if e.k == RApp then
+    let _ = reachWalk e.fn in
+    reachWalkList e.args 0 (arrayLength e.args)
+  else if e.k == RLet then
+    let _ = reachWalk e.rhs in
+    reachWalk e.body
+  else if e.k == RIf then
+    let _ = reachWalk e.cond in
+    let _ = reachWalk e.thenE in
+    reachWalk e.elseE
+  else if e.k == RCase then
+    let _ = reachWalk e.scrut in
+    reachWalkAlts e.alts 0 (arrayLength e.alts)
+  else if e.k == RLam then
+    let _ = markReachLam e.lid in
+    reachWalk e.body
+  else if e.k == RHandle then
+    let _ = reachWalk e.compLam in
+    let _ = reachWalk e.retLam in
+    reachWalkHandleClauses e.clauses 0 (arrayLength e.clauses)
+  else if e.k == RRecord then
+    reachWalkFields e.fields 0 (arrayLength e.fields)
+  else if e.k == RRecordUpdate then
+    let _ = reachWalk e.base in
+    reachWalkFields e.fields 0 (arrayLength e.fields)
+  else if e.k == RProj then reachWalk e.base
+  else if e.k == RTuple then reachWalkList e.items 0 (arrayLength e.items)
+  else if e.k == RBinOp then
+    let _ = reachWalk e.lhs in
+    reachWalk e.rhs
+  else if e.k == RUnOp then reachWalk e.operand
+  else if e.k == RAnnot then reachWalk e.expr
+  else 0
+
+export reachWalkList exprs i n =
+  if i >= n then 0
+  else
+    let _ = reachWalk (arrayGet exprs i) in
+    reachWalkList exprs (i + 1) n
+
+export reachWalkInterp parts i n =
+  if i >= n then 0
+  else
+    let p = arrayGet parts i in
+    let _ = if p.pk == 1 then reachWalk p.pv else 0 in
+    reachWalkInterp parts (i + 1) n
+
+export reachWalkAlts alts i n =
+  if i >= n then 0
+  else
+    let _ = reachWalk (arrayGet alts i).rbody in
+    reachWalkAlts alts (i + 1) n
+
+export reachWalkFields fields i n =
+  if i >= n then 0
+  else
+    let _ = reachWalk (arrayGet fields i).val in
+    reachWalkFields fields (i + 1) n
+
+export reachWalkHandleClauses clauses i n =
+  if i >= n then 0
+  else
+    let _ = reachWalk (arrayGet clauses i).hcLambda in
+    reachWalkHandleClauses clauses (i + 1) n
+
+export reachWalkClauses cls i n =
+  if i >= n then 0
+  else
+    let _ = reachWalk (arrayGet cls i).rcBody in
+    reachWalkClauses cls (i + 1) n
+
+export reachProcessFunc fi =
+  let cls = fi.fiClauses in
+  reachWalkClauses cls 0 (arrayLength cls)
+
+export reachProcessVal vi = reachWalk (arrayGet vi.viExprBox 0)
+
+export drainReachFns () =
+  let q = reachFnQ () in
+  let pos = arrayGet gReach 4 in
+  let n = arrayLength q in
+  if pos >= n then 0
+  else
+    let _ = arraySet gReach 4 (pos + 1) in
+    let _ = reachProcessFunc (arrayGet q pos) in
+    drainReachFns ()
+
+export drainReachVals () =
+  let q = reachValQ () in
+  let pos = arrayGet gReach 5 in
+  let n = arrayLength q in
+  if pos >= n then 0
+  else
+    let _ = arraySet gReach 5 (pos + 1) in
+    let _ = reachProcessVal (arrayGet q pos) in
+    drainReachVals ()
+
+export drainReachAll () =
+  let before = arrayGet gReach 4 + arrayGet gReach 5 in
+  let _ = drainReachFns () in
+  let _ = drainReachVals () in
+  let after = arrayGet gReach 4 + arrayGet gReach 5 in
+  if after > before then drainReachAll () else 0
+
+export computeReachability () =
+  let _ = arraySet gReach 4 0 in
+  let _ = arraySet gReach 5 0 in
+  let _ = if metaMainKind () == 1 then markReachFn (metaMainEntity ()) else markReachVal (metaMainEntity ()) in
+  drainReachAll ()
+
+export countReachFns i n acc =
+  if i >= n then acc
+  else if isReachFn (arrayGet gFuncs i).fiId == 1 then countReachFns (i + 1) n (acc + 1)
+  else countReachFns (i + 1) n acc
+
+export countReachVals i n acc =
+  if i >= n then acc
+  else if isReachVal (arrayGet gVals i).viId == 1 then countReachVals (i + 1) n (acc + 1)
+  else countReachVals (i + 1) n acc
+
+export assignSplitFnGroups i n idx chunk groups =
+  if i >= n then idx
+  else
+    let fi = arrayGet gFuncs i in
+    if isReachFn fi.fiId != 1 then assignSplitFnGroups (i + 1) n idx chunk groups
+    else
+      let g = splitClampGroup (idx / chunk) groups in
+      let _ = arrayEnsureSet gSplitFnGroups fi.fiId 0 in
+      let _ = arraySet gSplitFnGroups fi.fiId g in
+      assignSplitFnGroups (i + 1) n (idx + 1) chunk groups
+
+export assignSplitValGroups i n idx chunk groups =
+  if i >= n then idx
+  else
+    let vi = arrayGet gVals i in
+    if isReachVal vi.viId != 1 then assignSplitValGroups (i + 1) n idx chunk groups
+    else
+      let g = splitClampGroup (idx / chunk) groups in
+      let _ = arrayEnsureSet gSplitValGroups vi.viId 0 in
+      let _ = arraySet gSplitValGroups vi.viId g in
+      assignSplitValGroups (i + 1) n (idx + 1) chunk groups
+
+export prepareSplitGroups () =
+  let _ = arrayClear gSplitFnGroups in
+  let _ = arrayClear gSplitValGroups in
+  let rf = countReachFns 0 (arrayLength gFuncs) 0 in
+  let rv = countReachVals 0 (arrayLength gVals) 0 in
+  let total = rf + rv in
+  if total <= 0 then 0
+  else
+    let n = splitMax1 (splitN ()) in
+    let chunk = (total + n - 1) / n in
+    let _ = assignSplitFnGroups 0 (arrayLength gFuncs) 0 chunk n in
+    assignSplitValGroups 0 (arrayLength gVals) rf chunk n
+

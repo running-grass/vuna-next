@@ -1,0 +1,20 @@
+import Compiler.Common.Ids
+-- | Program-wide core entity tables and field interning.
+
+export gCtors = arrayNew ()
+export gOps = arrayNew ()
+export gFuncs = arrayNew ()
+export gVals = arrayNew ()
+export gModules = arrayNew ()
+export gFields = mapNew ()
+export gModulesInfo = mapNew ()
+export gClasses = mapNew ()
+export gInstances = mapNew ()
+
+export fieldId label =
+  if mapHas gFields label then
+    mapGet gFields label 0
+  else
+    let id = freshFieldId () in
+    let _ = mapSet gFields label id in
+    id

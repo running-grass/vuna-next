@@ -1,0 +1,6 @@
+import Base.Data.Toml
+
+main : () ->{io} ()
+main () =
+  let _ = parseToml "bad.toml" "a = [1, 2" in
+  println "unexpected success"

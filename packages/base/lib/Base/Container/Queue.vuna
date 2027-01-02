@@ -1,0 +1,35 @@
+export record Queue a where
+  queueFront : List a
+  queueBack : List a
+  queueCount : Int
+
+export empty : Queue a
+empty = Queue { queueFront = Nil, queueBack = Nil, queueCount = 0 }
+
+export push : a -> Queue a -> Queue a
+push x q =
+  Queue { queueFront = q.queueFront, queueBack = Cons x q.queueBack, queueCount = q.queueCount + 1 }
+
+export prepend : a -> Queue a -> Queue a
+prepend x q =
+  Queue { queueFront = Cons x q.queueFront, queueBack = q.queueBack, queueCount = q.queueCount + 1 }
+
+export pop : Queue a -> Maybe (a, Queue a)
+pop q =
+  case q.queueFront of
+    Cons x rest =>
+      Just (x, Queue { queueFront = rest, queueBack = q.queueBack, queueCount = q.queueCount - 1 })
+    Nil =>
+      case reverse q.queueBack of
+        Nil => Nothing
+        Cons x rest =>
+          Just (x, Queue { queueFront = rest, queueBack = Nil, queueCount = q.queueCount - 1 })
+
+export peek : Queue a -> Maybe a
+peek q =
+  case pop q of
+    Nothing => Nothing
+    Just p => Just (firstOf p)
+
+export size : Queue a -> Nat
+size q = natFromInt q.queueCount

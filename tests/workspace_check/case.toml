@@ -1,6 +1,0 @@
-[case]
-name = "workspace_check"
-executor = "check"
-entry = "../packages/workspace_basic"
-root = "../packages/workspace_basic"
-timeout = 30

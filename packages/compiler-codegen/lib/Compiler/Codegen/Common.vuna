@@ -1,0 +1,59 @@
+import Compiler.Common.Util
+import Compiler.Core.Program
+-- ---------------------------------------------------------------
+-- Codegen
+-- ---------------------------------------------------------------
+
+-- gCg slots: 0 tmpCounter, 1 lambdaJobs (array indexed by lid)
+export makeCg () =
+  let a = arrayNew () in
+  let _ = arrayPush a 0 in
+  let _ = arrayPush a (arrayNew ()) in
+  a
+
+export gCg = makeCg ()
+export cgTmp () = arrayGet gCg 0
+export cgSetTmp v = arraySet gCg 0 v
+export cgJobs () = arrayGet gCg 1
+
+export freshTmp () =
+  let old = cgTmp () in
+  let next = old + 1 in
+  let _ = cgSetTmp next in
+  "vn_t" ++ strFromInt next
+
+export metaMainKind () = arrayGet gProgMeta 0
+export metaMainEntity () = arrayGet gProgMeta 1
+export metaTrueId () = arrayGet gProgMeta 2
+export metaFalseId () = arrayGet gProgMeta 3
+export metaUnitId () = arrayGet gProgMeta 4
+export metaPrintMain () = arrayGet gProgMeta 5
+export metaMainValueIsFn () = arrayGet gProgMeta 6
+
+export cStrLit s =
+  let out = arrayNew () in
+  let _ = arrayPush out "\"" in
+  let _ = cStrLitGo s 0 (strLength s) out in
+  let _ = arrayPush out "\"" in
+  cat out
+
+export cStrLitGo s i n out =
+  if i >= n then 0
+  else
+    let ch = strAt s i in
+    let piece =
+      if ch == 34 then "\\\""
+      else if ch == 92 then "\\\\"
+      else if ch == 10 then "\\n"
+      else if ch == 13 then "\\r"
+      else if ch == 9 then "\\t"
+      else if ch >= 32 && ch < 127 then strFromCode ch
+      else octal3 ch
+    in
+    let _ = arrayPush out piece in
+    cStrLitGo s (i + 1) n out
+
+export cStrLen s = strLength s
+
+export joinComma arr = cat (joinWith arr ", ")
+
